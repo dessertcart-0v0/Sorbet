@@ -1,5 +1,5 @@
 /**
- * ✦ Marinara Engine Extension — 소르베 v1.2.3 ✦
+ * ✦ Marinara Engine Extension — 소르베 v1.3.0 ✦
  *
  * 구조
  * ─────────────────────────────────────────────
@@ -25,7 +25,7 @@
  * • 결과별 제목 (기본값=생성 시간, 동명 자동 번호) · 결과 즐겨찾기 · 카드 내부 결과 폴더
  * • 이어서 출력 — 기존 출력 뒤를 이어 쓰기 (부모 아래 묶임)
  * • 컨텍스트·토큰 설정 (채팅별·QR별 — 히스토리 범위 / 로어북·캐릭터·페르소나 토글)
- * • 즐겨찾기 — ⭐ 표시 · 상단 고정(설정에서 해제 가능) · 즐겨찾기만 보기 필터
+ * • 즐겨찾기 — ⭐ 표시 · 양식 목록은 상단 고정(설정에서 해제 가능) · 보관함은 최근 순 + ★ 만 보기 단추
  * • 출력 일괄 접기 — 툴바 전체 접기 · 선택 모드에서 골라 접기
  * • 선택형 QR — ST의 /buttons · /if · 다중 /setvar 를 읽어 실행 전 선택지 표시
  *   (선택값은 {{getvar::변수}} 자리에 치환, 자리표시자 없으면 끝에 [선택] 덧붙임. 조건 분기·/abort 지원)
@@ -55,7 +55,7 @@
   /* ══════════════════════════════════════════════════════════
    * § 0  상수
    * ══════════════════════════════════════════════════════════ */
-  const VERSION = 'v1.2.3';               // 헤더 주석과 이 값을 함께 올릴 것
+  const VERSION = 'v1.3.0';               // 헤더 주석과 이 값을 함께 올릴 것
   const NS    = 'srb';
   const SK    = 'srb-v1';                 // localStorage: 소규모 설정 + IndexedDB 장애 시 기존 데이터 폴백
   const RECENT_RUNS_MAX = 60;
@@ -804,7 +804,7 @@ const DEFAULT_CSS = `/* 소르베 기본 디자인 (자유롭게 수정하세요
       archiveRecall: false,     // 아카이브에서 관련 장면을 찾아 이어쓰기에 얹는다
       threadDigest: true,       // 긴 타래 이어쓰기 — 1편·최근 2편만 원문, 사이 편은 요약(continuationSourceText)
       
-      askTitleOnGen: false,     // 생성 전에 결과 제목을 먼저 묻는다
+      studioFileOpen: false,    // 주방의 '제목 · 폴더 · 태그' 칸 펼침 (옛 askTitleOnGen 설정은 없앴다 — 칸은 늘 있고 접혀 있다)
       aiTitleOnGen: false,      // 제목을 AI 에게 맡긴다 (생성 뒤 따로 짓는다)
       aiTitleSameCall: false,   // 켜면 예전처럼 본문 요청에 제목 지시를 얹는다 — 호출 한 번 아끼지만 분석이 흔들릴 수 있다
       aiTitlePrompt: '',        // 옛 설정(같은 호출에 얹던 제목 지시) — 이제 쓰지 않음, 백업 호환으로만 남김
@@ -984,7 +984,7 @@ const DEFAULT_CSS = `/* 소르베 기본 디자인 (자유롭게 수정하세요
         archiveRecall:         p.settings?.archiveRecall         ?? false,
         threadDigest:          p.settings?.threadDigest !== false,
         
-        askTitleOnGen:         p.settings?.askTitleOnGen         ?? false,
+        studioFileOpen:        p.settings?.studioFileOpen        ?? false,
         aiTitleOnGen:          p.settings?.aiTitleOnGen          ?? false,
         aiTitleSameCall:       p.settings?.aiTitleSameCall       ?? false,
         aiTitlePrompt:         typeof p.settings?.aiTitlePrompt === 'string' ? p.settings.aiTitlePrompt : '',
@@ -2662,12 +2662,28 @@ const DEFAULT_CSS = `/* 소르베 기본 디자인 (자유롭게 수정하세요
     return names.length ? names.join(', ') : '전체';
   }
 
+  /* 캐릭터 id 는 채팅마다 다르다 — 다른 채팅에서 고른 id 가 섞이면 이 채팅 캐릭터가 모두 꺼진 것처럼 보였다.
+     이 채팅 캐릭터 목록을 알면 그 안의 id 만 남기고, 하나도 안 남으면 [] (전체 참고) */
+  function refIdsForChat(chatId, ids) {
+    if (!Array.isArray(ids) || !ids.length) return [];
+    const list = chatCache?.chatId === chatId ? (chatCache?.charList || []) : [];
+    if (!list.length) return ids;
+    const kept = ids.filter(id => list.some(c => c.id === id));
+    return kept.length ? kept : [];
+  }
+  /* 이 채팅의 기본 참고 캐릭터 — 채팅 줄의 단추가 고친다. 채팅별 설정(panelFolders)이라 서버 · 다른 기기로 따라간다.
+     예전에는 하나뿐인 전역 값(st.settings.refCharIds)이었다. 지우지 않고, 캐릭터가 맞는 채팅에서만 기본값으로 쓴다 */
+  function chatRefDefault(chatId) {
+    const own = chatId ? pf(chatId).refDefault : null;
+    if (Array.isArray(own)) return refIdsForChat(chatId, own);
+    return refIdsForChat(chatId, Array.isArray(st.settings.refCharIds) ? st.settings.refCharIds : []);
+  }
   function effectiveRefChars(chatId, qrId) {
     if (chatId && qrId) {
       const ov = pf(chatId).refChars[qrId];
-      if (Array.isArray(ov)) return ov;   // 빈 배열도 '이 양식은 전체'라는 명시적 설정으로 인정
+      if (Array.isArray(ov)) return refIdsForChat(chatId, ov);   // 빈 배열도 '이 양식은 전체'라는 명시적 설정으로 인정
     }
-    return Array.isArray(st.settings.refCharIds) ? st.settings.refCharIds : [];
+    return chatRefDefault(chatId);
   }
   function setPanelRefChars(chatId, qrId, ids) {
     const o = pf(chatId);
@@ -3017,6 +3033,53 @@ const DEFAULT_CSS = `/* 소르베 기본 디자인 (자유롭게 수정하세요
     s.folders.push(folder);
     return folder;
   }
+  /* 생성할 때 고른 폴더 · 태그를 새 결과에 붙인다. 폴더는 이름으로 — 이 양식에 같은 이름이 있으면 거기, 없으면 만든다
+     (보관함 폴더 칸도 이름으로 묶는다). file = { folder: '이름', tags: ['…'] } */
+  function fileNewRoot(chatId, qrId, root, file) {
+    if (!chatId || !qrId || !root || !file) return;
+    const name = String(file.folder || '').trim();
+    if (name) {
+      const s = resultFolderState(chatId, qrId);
+      const f = s.folders.find(x => x.name === name) || createResultFolder(chatId, qrId, name);
+      if (f) s.map[root.id] = f.id;
+    }
+    const tags = Array.isArray(file.tags) ? file.tags : [];
+    if (tags.length) {
+      const out = [...(Array.isArray(root.tags) ? root.tags : [])];
+      for (const t of tags.map(cleanUserTag)) if (t && !out.includes(t)) out.push(t);
+      root.tags = out.slice(0, USER_TAG_MAX);
+    }
+  }
+  // 주방의 폴더 · 태그 칸 — 쓴 글을 { folder, tags } 로. 둘 다 비면 null
+  function studioFile(d) {
+    const folder = String(d?.folder || '').trim().slice(0, 40);
+    const tags = String(d?.tags || '').split(/[,，#]/).map(cleanUserTag).filter(Boolean);
+    return (folder || tags.length) ? { folder, tags: [...new Set(tags)] } : null;
+  }
+  // 접힌 줄에 보일 지금 값 — 폴더 · 태그는 생성 뒤에도 남으니 접혀 있어도 보이게
+  function studioFileSummary(d) {
+    const f = studioFile(d);
+    const parts = [];
+    if (String(d?.title || '').trim()) parts.push(`「${String(d.title).trim()}」`);
+    if (f?.folder) parts.push(f.folder);
+    if (f?.tags?.length) parts.push(f.tags.map(t => '#' + t).join(' '));
+    return parts.join(' · ');
+  }
+  // 이 채팅에서 쓴 폴더 이름 · 내 태그 — 주방 칸의 고르기 목록
+  function chatFolderNames(chatId) {
+    const names = new Set();
+    for (const s of Object.values(chatId ? (pf(chatId).resultFolders || {}) : {})) {
+      for (const f of (Array.isArray(s?.folders) ? s.folders : [])) if (f?.name) names.add(f.name);
+    }
+    return [...names];
+  }
+  function chatUserTags(chatId) {
+    const tags = new Set();
+    for (const byChat of Object.values(st.results || {})) {
+      for (const r of (Array.isArray(byChat?.[chatId]) ? byChat[chatId] : [])) for (const t of userTags(r)) tags.add(t);
+    }
+    return [...tags];
+  }
   function rootHasFavorite(root) {
     if (!root || typeof root !== 'object') return false;
     if (root.fav) return true;
@@ -3048,6 +3111,7 @@ const DEFAULT_CSS = `/* 소르베 기본 디자인 (자유롭게 수정하세요
       }
       if (!tf) continue;
       tf.fav = !!(tf.fav || sf.fav);
+      if (!tf.note && sf.note) tf.note = sf.note;
       fidMap[sf.id] = tf.id;
     }
     for (const [rootId, sourceFid] of Object.entries(source.map || {})) {
@@ -3322,37 +3386,66 @@ const DEFAULT_CSS = `/* 소르베 기본 디자인 (자유롭게 수정하세요
     };
   }
 
-  /* 스크립트 전체에서 선택 단계를 순서대로 뽑는다. */
+  /* "/input 인자 질문 | /setvar key=변수" 를 읽는다. chunk 는 "/input" 으로 시작. */
+  function parseInputStatement(chunk) {
+    const m = String(chunk || '').match(/^\/input\b([^|]*)(?:\|+\s*\/setvar\s+key\s*=\s*(\w+))?/i);
+    if (!m) return null;
+    const bare = m[1].replace(/\w+\s*=\s*("[^"]*"|'[^']*'|\S+)/g, '').trim();
+    const qm = bare.match(/^"([^"]+)"$|^'([^']+)'$/);
+    return { var: m[2] || null, question: ((qm ? (qm[1] ?? qm[2]) : bare) || '').trim() || '입력 내용' };
+  }
+
+  /* 스크립트 전체에서 선택 단계를 순서대로 뽑는다.
+     /if {: … :} 는 안에 또 /if 가 들어갈 수 있어 짝을 세어 끊는다(안쪽 :} 에서 끊으면 바깥 블록이 통째로 중단 조건이 된다).
+     /input 이 둘 이상이면 하나하나를 글자 입력 단계(type:'text')로 읽는다. 하나뿐이면 예전처럼 요청 칸({{input}})이 맡는다. */
   function parseChoiceScript(raw) {
-    const src = String(raw || '');
-    if (!/\/buttons\b/i.test(src)) return [];
-    const marks = [];
-    const ifRanges = [];
-
-    // 1) /if … {: … :} 블록
-    const RX_IF = /\/if\s+((?:(?!\{:)[^|])*?)\{:([\s\S]*?):\}/gi;   // 조건 안의 {{getvar::x}} 도 넘어간다 — 본문 시작 {: 앞까지
-    let m;
-    while ((m = RX_IF.exec(src))) {
-      ifRanges.push([m.index, m.index + m[0].length]);
-      const cond = parseIfArgs(m[1]);
-      const body = m[2];
-      const btn = parseButtonsStatement(body);
-      if (btn && cond) marks.push({ i: m.index, step: { ...btn, condition: cond } });
-      else if (btn) marks.push({ i: m.index, step: { ...btn, condition: null } });
-      else if (cond && /\/abort\b/i.test(body)) marks.push({ i: m.index, step: { type: 'abort', condition: cond } });
+    let src = String(raw || '');
+    const gi = src.search(/\/gen(?:raw)?\b/i);
+    if (gi > 0) src = src.slice(0, gi);   // 지시문 안의 글자는 스크립트가 아니다
+    const inputCount = (src.match(/\/input\b/gi) || []).length;
+    const textMode = inputCount > 1;
+    if (!textMode && !/\/buttons\b/i.test(src)) return [];
+    const steps = [];
+    const blockEnd = (from) => {   // from = "{:" 바로 뒤. 짝이 맞는 ":}" 의 위치
+      const rx = /\{:|:\}/g; rx.lastIndex = from;
+      let depth = 1, m;
+      while ((m = rx.exec(src))) { if (m[0] === '{:') depth++; else if (--depth === 0) return m.index; }
+      return -1;
+    };
+    const walk = (from, to, outer) => {
+      const rx = /\/(if|buttons|input|abort)\b/gi;
+      rx.lastIndex = from;
+      let m;
+      while ((m = rx.exec(src)) && m.index < to) {
+        const kind = m[1].toLowerCase();
+        if (kind === 'if') {
+          const open = src.indexOf('{:', m.index);
+          if (open < 0 || open >= to) continue;
+          const close = blockEnd(open + 2);
+          if (close < 0) continue;
+          const own = parseIfArgs(src.slice(m.index + 3, open));
+          const cond = own ? (outer ? { ...own, and: outer } : own) : outer;
+          walk(open + 2, Math.min(close, to), cond);
+          rx.lastIndex = close + 2;
+        } else if (kind === 'buttons') {
+          const btn = parseButtonsStatement(src.slice(m.index, to));
+          if (btn) steps.push({ ...btn, condition: outer || null });
+        } else if (kind === 'input') {
+          if (!textMode) continue;
+          const inp = parseInputStatement(src.slice(m.index, to));
+          if (inp) steps.push({ type: 'text', var: inp.var, question: inp.question, condition: outer || null });
+        } else if (outer) steps.push({ type: 'abort', condition: outer });
+      }
+    };
+    walk(0, src.length, null);
+    /* 하나뿐인 /input 은 요청 칸이 맡는다 — 그 변수가 비었을 때의 중단 조건은 뺀다.
+       남겨 두면 그 변수를 채우는 단계가 없어서 늘 중단된다 */
+    if (!textMode && inputCount === 1) {
+      const inp = parseInputStatement(src.slice(src.search(/\/input\b/i)));
+      if (inp?.var) return steps.filter(x => !(x.type === 'abort' && x.condition?.var === inp.var && !x.condition.and))
+        .map(x => ({ id: uid(), ...x }));
     }
-
-    // 2) /if 밖의 /buttons
-    const RX_B = /\/buttons\b/gi;
-    while ((m = RX_B.exec(src))) {
-      const at = m.index;
-      if (ifRanges.some(([a, b]) => at > a && at < b)) continue;
-      const btn = parseButtonsStatement(src.slice(at));
-      if (btn) marks.push({ i: at, step: { ...btn, condition: null } });
-    }
-
-    marks.sort((a, b) => a.i - b.i);
-    return marks.map(x => ({ id: uid(), ...x.step }));
+    return steps.map(x => ({ id: uid(), ...x }));
   }
 
   // 선택 단계에서 실제로 쓰는 변수명 목록 (extractInputSpec 이 이 변수를 {{input}} 으로 오인하지 않게)
@@ -3400,6 +3493,8 @@ const DEFAULT_CSS = `/* 소르베 기본 디자인 (자유롭게 수정하세요
   /* picks: 여러 개 고르기 단계의 고른 값 배열 { 변수: [값…] }. 그 변수면 같다 = 그 값을 골랐다 */
   function evalChoiceCondition(cond, vars, picks = null) {
     if (!cond) return true;
+    // 겹친 /if — 바깥 조건이 먼저 맞아야 한다
+    if (cond.and && !evalChoiceCondition(cond.and, vars, picks)) return false;
     const cur = String(vars?.[cond.var] ?? '');
     const want = String(cond.value ?? '');
     const many = picks && Array.isArray(picks[cond.var]) ? picks[cond.var] : null;
@@ -3421,10 +3516,11 @@ const DEFAULT_CSS = `/* 소르베 기본 디자인 (자유롭게 수정하세요
      예) /input okButton="지시 전달" "어떤 내용으로…?" || /setvar key=user_directive {{pipe}} || … /gen … {{getvar::user_directive}}
      → 질문 문구를 inputPrompt 로 뽑고, 본문의 {{getvar::변수}} 를 {{input}} 자리표시자로 바꾼다.
      실행 시 입력창을 띄워 {{input}} 에 채워 넣는다. */
-  function extractInputSpec(raw, reservedVars) {
+  function extractInputSpec(raw, reservedVars, steps) {
     let text = String(raw || '');
     const reserved = new Set(reservedVars || []);
-    const mIn = text.match(/\/input\b([^|]*)/i);
+    // 글자 입력 단계로 읽은 /input 은 요청 칸이 아니다
+    const mIn = (steps || []).some(x => x.type === 'text') ? null : text.match(/\/input\b([^|]*)/i);
     if (!mIn) {
       // /input 이 없어도 선택형 스크립트의 서두(/buttons·/if·/setvar)는 지시문이 아니다.
       if (reserved.size) {
@@ -3453,6 +3549,9 @@ const DEFAULT_CSS = `/* 소르베 기본 디자인 (자유롭게 수정하세요
     // /setvar key=변수 {{pipe}} → 그 변수를 {{input}} 으로 치환
     // (단 선택지 변수는 건드리지 않는다 — 그건 선택 모달이 채운다)
     const mVarAll = [...text.matchAll(/\/setvar\s+key=(\w+)\s+\{\{pipe\}\}/gi)].map(x => x[1]);
+    // ST 는 {{pipe}} 를 안 써도 앞 명령의 값을 받는다: /input 질문 | /setvar key=변수
+    const direct = text.match(/\/input\b[^|]*\|+\s*\/setvar\s+key\s*=\s*(\w+)/i);
+    if (direct && !mVarAll.includes(direct[1])) mVarAll.unshift(direct[1]);
     const mVar = mVarAll.filter(v => !reserved.has(v)).map(v => [null, v])[0] || null;
     if (mVar) {
       text = text.replace(new RegExp(`\\{\\{getvar::${mVar[1]}\\}\\}`, 'g'), '{{input}}');
@@ -3500,7 +3599,7 @@ const DEFAULT_CSS = `/* 소르베 기본 디자인 (자유롭게 수정하세요
     if (d && d.message) {
       const label = (d.label || d.title || '').trim() || fallbackLabel || `QR-${uid().slice(0,4)}`;
       const choices = parseChoiceScript(d.message);
-      const spec = extractInputSpec(d.message, choiceVarNames(choices));
+      const spec = extractInputSpec(d.message, choiceVarNames(choices), choices);
       const prompt = cleanPromptText(spec.text);
       if (!prompt) throw new Error('지시문 내용을 추출할 수 없음');
       return { label, prompt, choices, inputPrompt: spec.inputPrompt, okLabel: spec.okLabel, cancelLabel: spec.cancelLabel, inputDefault: spec.inputDefault };
@@ -3508,7 +3607,7 @@ const DEFAULT_CSS = `/* 소르베 기본 디자인 (자유롭게 수정하세요
 
     // 2) 평문/슬래시커맨드 — 그대로 지시문으로 사용
     const choices = parseChoiceScript(trimmed);
-    const spec = extractInputSpec(trimmed, choiceVarNames(choices));
+    const spec = extractInputSpec(trimmed, choiceVarNames(choices), choices);
     const prompt = cleanPromptText(spec.text) || spec.text;
     // 라벨 자동 추출: # 제목, 첫 줄, 또는 fallback
     let label = fallbackLabel;
@@ -3527,7 +3626,7 @@ const DEFAULT_CSS = `/* 소르베 기본 디자인 (자유롭게 수정하세요
     return d.qrList.map(item => {
       const label = (item.label || item.title || `QR-${uid().slice(0,4)}`).trim();
       const choices = parseChoiceScript(item.message || '');
-      const spec = extractInputSpec(item.message || '', choiceVarNames(choices));
+      const spec = extractInputSpec(item.message || '', choiceVarNames(choices), choices);
       const prompt = cleanPromptText(spec.text);
       return { label, prompt, choices, inputPrompt: spec.inputPrompt, okLabel: spec.okLabel, cancelLabel: spec.cancelLabel, inputDefault: spec.inputDefault };
     }).filter(x => x.prompt);
@@ -5870,6 +5969,7 @@ const DEFAULT_CSS = `/* 소르베 기본 디자인 (자유롭게 수정하세요
     if (desc.kind === 'root') {
       node.anchorMsg = desc.anchorMsg || null;
       resultsFor(qrId, chatId).unshift(node);
+      if (desc.file) fileNewRoot(chatId, qrId, node, desc.file);
     } else {
       const hit = findSegRoot(qrId, chatId, desc.parentId);
       if (!hit) return false;   // 그새 지워졌다
@@ -6810,7 +6910,13 @@ const DEFAULT_CSS = `/* 소르베 기본 디자인 (자유롭게 수정하세요
     const mw = m.offsetWidth, mh = m.offsetHeight;
     let left = Math.min(Math.max(8, r.right - mw), window.innerWidth - mw - 8);
     let top  = r.bottom + 6;
-    if (top + mh > window.innerHeight - 8) top = Math.max(8, r.top - 6 - mh);
+    if (top + mh > window.innerHeight - 8) {
+      const below = window.innerHeight - 8 - top, above = r.top - 6 - 8;
+      if (mh <= above) top = r.top - 6 - mh;
+      else if (above > below) { m.style.maxHeight = `${Math.max(120, above)}px`; top = Math.max(8, r.top - 6 - m.offsetHeight); }
+      else m.style.maxHeight = `${Math.max(120, below)}px`;
+      if (top + m.offsetHeight > window.innerHeight - 8) top = Math.max(8, window.innerHeight - 8 - m.offsetHeight);
+    }
     m.style.left = `${left}px`;
     m.style.top  = `${top}px`;
 
@@ -7026,8 +7132,25 @@ const DEFAULT_CSS = `/* 소르베 기본 디자인 (자유롭게 수정하세요
   padding:9px 11px; font:inherit; font-size:var(--${NS}-fs-content); line-height:1.65;
 }
 .${NS}-st-input:focus { outline:none; border-color:var(--primary,#7c3aed); }
-.${NS}-st-titled { display:flex; flex-direction:column; gap:10px; min-width:0; }
 .${NS}-st-title { width:100%; box-sizing:border-box; }
+.${NS}-st-file { display:flex; align-items:center; gap:6px; min-width:0; }
+.${NS}-st-file-ic { display:inline-flex; flex-shrink:0; color:var(--muted-foreground,#94a3b8); font-size:var(--${NS}-fs-sm); }
+.${NS}-st-file-ic svg { width:14px; height:14px; }
+.${NS}-st-fileinp { width:100%; min-width:0; margin:0; box-sizing:border-box; }
+/* 지우기 × — 칸을 눌렀고 글이 있을 때만. 자리는 늘 비워 두어 나타나도 글자가 밀리지 않는다 */
+.${NS}-st-clrw { position:relative; display:flex; flex:1 1 0; min-width:0; }
+.${NS}-st-file > .${NS}-st-clrw { flex:1 1 0; }
+.${NS}-st-clrw > input { padding-right:28px !important; }
+.${NS}-st-clrw > input::-webkit-calendar-picker-indicator { display:none !important; }   /* 고르기 목록 화살표가 ×와 겹친다 — 목록은 치거나 ↓ 로 연다 */
+.${NS}-st-clr {
+  position:absolute; right:4px; top:50%; transform:translateY(-50%);
+  width:22px; height:22px; padding:0; border:0; border-radius:50%; background:transparent;
+  display:inline-flex; align-items:center; justify-content:center; cursor:pointer;
+  color:var(--muted-foreground,#94a3b8); visibility:hidden;
+}
+.${NS}-st-clr svg { width:13px; height:13px; }
+.${NS}-st-clr:hover { color:var(--foreground,#e2e8f0); background:color-mix(in srgb, var(--foreground,#e2e8f0) 10%, transparent); }
+.${NS}-st-clrw:focus-within > input:not(:placeholder-shown) + .${NS}-st-clr { visibility:visible; }
 
 .${NS}-st-opts { display:flex; flex-wrap:wrap; gap:5px; }
 .${NS}-st-opt {
@@ -7049,6 +7172,17 @@ const DEFAULT_CSS = `/* 소르베 기본 디자인 (자유롭게 수정하세요
 .${NS}-st-more-sum { margin-left:8px; font-weight:400; opacity:.75; }
 .${NS}-st-more[open] .${NS}-st-more-sum { display:none; }
 .${NS}-st-picks { display:flex; flex-wrap:wrap; gap:6px 14px; }
+/* 옵션 창 — 참고 캐릭터 창과 같은 제목 · 여백, 너비는 내용만큼. 이름 + 칸 한 쌍, 분량 · 언어는 한 줄 */
+.${NS}-st-optrow { display:flex; flex-wrap:wrap; align-items:center; gap:8px 18px; margin:8px 0; }
+.${NS}-st-optpair { display:inline-flex; align-items:center; gap:8px; }
+.${NS}-st-optname { white-space:nowrap; font-size:var(--srb-fs-base); color:var(--muted-foreground,#94a3b8); cursor:default; }
+.${NS}-st-optpair > .${NS}-set-input { width:auto; min-width:0; margin:0; }
+/* 참고 방식 칸은 윗줄(언어 칸) 오른쪽 끝까지 — 창 너비는 윗줄이 정하고 이 줄은 그 폭을 채운다 */
+.${NS}-st-optrow-fill > .${NS}-st-optpair { flex:1 1 auto; }
+.${NS}-st-optrow-fill > .${NS}-st-optpair > .${NS}-set-input { flex:1 1 auto; }
+.${NS}-st-optpop .${NS}-ctx-row { margin-top:2px; padding-left:0; }
+.${NS}-st-optpop .${NS}-ctx-row input { margin-left:0; }
+.${NS}-st-optpop .${NS}-st-field { display:flex; flex-direction:column; gap:6px; margin-top:6px; }
 .${NS}-st-pick { display:inline-flex; align-items:center; gap:6px; font-size:var(--${NS}-fs-sm); color:var(--muted-foreground,#94a3b8); }
 .${NS}-st-pick .${NS}-set-input { width:auto; min-width:0; padding:4px 8px; }
 
@@ -7256,6 +7390,15 @@ const DEFAULT_CSS = `/* 소르베 기본 디자인 (자유롭게 수정하세요
 .${NS}-archive { display:flex; flex-direction:column; gap:10px; }
 .${NS}-ar-head { display:flex; gap:6px; align-items:center; }
 .${NS}-ar-head .${NS}-ar-search { flex:1; min-width:0; }
+.${NS}-ar-searchbox { display:flex; gap:6px; align-items:center; flex:1; min-width:0; }
+/* 머리줄 단추 · 칸은 높이를 하나로 — 묶음 단추만 2px 높던 것을 맞춘다 */
+.${NS}-ar-head > .${NS}-btn, .${NS}-ar-head > .${NS}-ar-scope { height:30px; min-height:30px; box-sizing:border-box; flex-shrink:0; }
+.${NS}-ar-head > .${NS}-ar-scope > button { padding-top:0; padding-bottom:0; }
+@media (pointer:coarse) {
+  .${NS}-ar-head > .${NS}-btn, .${NS}-ar-head > .${NS}-ar-scope,
+  .${NS}-ar-head .${NS}-ar-search, .${NS}-ar-head .${NS}-ar-searchin { height:40px; min-height:40px; }
+  .${NS}-ar-head .${NS}-ar-searchin { background-position:calc(100% - 12px) 18px,calc(100% - 8px) 18px; }
+}
 .${NS}-ar-filters { display:flex; flex-wrap:wrap; gap:5px; align-items:center; }
 .${NS}-ar-filters.${NS}-ar-chats { flex-wrap:nowrap; overflow-x:auto; scrollbar-width:none; cursor:grab;
   -webkit-mask-image:linear-gradient(90deg, #000 calc(100% - 28px), transparent);
@@ -7266,6 +7409,66 @@ const DEFAULT_CSS = `/* 소르베 기본 디자인 (자유롭게 수정하세요
 .${NS}-ar-chats.${NS}-dragging > * { pointer-events:none; }
 .${NS}-ar-folders { padding-left:8px; border-left:2px solid var(--border,rgba(255,255,255,.12)); }
 .${NS}-ar-folders svg, .${NS}-tag svg { width:12px; height:12px; vertical-align:-1px; margin-right:3px; }
+/* 폴더 이름은 한 줄 — 이름에 든 줄바꿈 · 긴 이름이 칩을 여러 줄로 늘리지 않게 */
+.${NS}-ar-folders .${NS}-st-chip { display:inline-flex; align-items:center; min-width:0; max-width:100%; white-space:nowrap !important; }
+.${NS}-ar-folders .${NS}-st-chip svg { flex-shrink:0; }
+.${NS}-ar-fname { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap !important; }
+.${NS}-ar-fname br { display:none; }
+/* 보관함 — 폴더 칸 */
+.${NS}-ar-fmodal { width:440px; max-width:94vw; display:flex; flex-direction:column; max-height:86vh; overflow:hidden; }
+.${NS}-ar-fmodal > .${NS}-cp-top { flex-shrink:0; margin-top:10px; }
+/* 스크롤 칸은 옆도 자른다 — 줄 테두리 · 둥근 모서리가 가장자리에 걸려 잘리지 않게 안쪽 여백을 두고, 그만큼 바깥으로 당겨 줄을 맞춘다 */
+.${NS}-ar-flist { flex:1 1 auto; min-height:0; overflow-y:auto; display:flex; flex-direction:column; gap:6px; padding:4px; margin:0 -4px; }
+.${NS}-ar-flist > .${NS}-ar-ftile { flex-shrink:0; }
+/* 줄 안 단추는 네모라, 눌림 · 올림 바탕이 생기면 줄의 둥근 왼쪽 모서리를 덮는다 — 같은 둥글기로 맞춘다 */
+.${NS}-ar-ftile > .${NS}-ar-fopen { border-radius:9px 0 0 9px; }
+.${NS}-ar-ftile[aria-current="true"] { border-color:var(--primary,#7c3aed); }
+.${NS}-ar-fmodal > .${NS}-mact { flex-shrink:0; }
+.${NS}-j-arfolders[aria-pressed="true"] { color:var(--primary,#7c3aed); border-color:var(--primary,#7c3aed); }
+.${NS}-ar-ftile {
+  min-width:0; box-sizing:border-box; display:flex; align-items:center; height:40px; padding:0 4px 0 0; border-radius:10px;
+  background:var(--card,rgba(255,255,255,.03)); border:1px solid var(--border,rgba(255,255,255,.09));
+  transition:border-color .15s ease-out;
+}
+.${NS}-ar-ftile:hover { border-color:color-mix(in srgb, var(--primary,#7c3aed) 55%, transparent); }
+.${NS}-ar-fopen {
+  appearance:none; background:none; border:0; font:inherit; cursor:pointer; text-align:left;
+  flex:1; min-width:0; height:100%; display:flex; align-items:center; gap:8px; padding:0 4px 0 12px;
+  color:var(--foreground,#e2e8f0); font-size:var(--${NS}-fs-base); font-weight:600;
+}
+.${NS}-ar-fopen > svg { width:16px; height:16px; flex-shrink:0; color:var(--muted-foreground,#94a3b8); }
+.${NS}-ar-fopen > .${NS}-ar-ftext { flex:1; min-width:0; display:flex; flex-direction:column; justify-content:center; gap:1px; }
+.${NS}-ar-fnote { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-weight:400; font-size:var(--${NS}-fs-sm); color:var(--muted-foreground,#94a3b8); }
+.${NS}-ar-ftile.${NS}-ar-ftile-note { height:52px; }
+.${NS}-ar-ftile.${NS}-ar-ftile-editing { height:auto; padding:4px; }
+.${NS}-ar-fbox { flex:1; min-width:0; display:flex; flex-direction:column; gap:4px; }
+.${NS}-ar-fbox > .${NS}-ar-fedit { flex:none; width:100%; margin:0; }
+.${NS}-ar-fedit.${NS}-ar-fedit-note { font-weight:400; border-color:var(--border,rgba(255,255,255,.2)); }
+.${NS}-ar-fedit.${NS}-ar-fedit-note:focus { border-color:var(--primary,#7c3aed); }
+.${NS}-ar-crumb:has(+ .${NS}-ar-crumb-note) { margin-bottom:2px; }
+.${NS}-ar-crumb-note { margin:0 0 8px; font-size:var(--${NS}-fs-sm); color:var(--muted-foreground,#94a3b8); overflow:hidden; display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; }
+.${NS}-ar-crumb:has(.${NS}-ar-ftile-editing) { align-items:flex-start; }
+.${NS}-ar-fopen > .${NS}-ar-n { flex-shrink:0; font-weight:400; font-size:var(--${NS}-fs-sm); }
+.${NS}-ar-ftile > .${NS}-ar-icon { flex-shrink:0; }
+.${NS}-ar-ftile-editing > .${NS}-ar-fopen, .${NS}-ar-ftile-editing > .${NS}-ar-icon { display:none; }
+.${NS}-ar-fedit {
+  flex:1; min-width:0; height:30px; box-sizing:border-box; margin:0 0 0 4px; padding:0 8px; border-radius:6px;
+  background:var(--background,rgba(0,0,0,.25)); border:1px solid var(--primary,#7c3aed); color:var(--foreground,#e2e8f0);
+  font-size:var(--${NS}-fs-base) !important; font-family:var(--font-family,inherit) !important; font-weight:600; outline:none;
+}
+.${NS}-ar-crumb { display:flex; align-items:center; gap:8px; min-width:0; margin-bottom:8px; }
+.${NS}-ar-crumb > .${NS}-btn { flex-shrink:0; white-space:nowrap; height:30px; box-sizing:border-box; }
+.${NS}-ar-crumb-name { display:inline-flex; align-items:center; gap:6px; min-width:0; font-size:var(--${NS}-fs-base); }
+.${NS}-ar-crumb-name > svg { width:15px; height:15px; flex-shrink:0; }
+.${NS}-ar-crumb-name > span { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.${NS}-ar-crumb-f { display:flex; align-items:center; gap:6px; min-width:0; }
+.${NS}-ar-crumb-f > .${NS}-ar-n { flex-shrink:0; font-size:var(--${NS}-fs-sm); }
+.${NS}-ar-crumb-f > .${NS}-ar-icon { flex-shrink:0; }
+.${NS}-ar-crumb-gap { flex:1 1 0; min-width:0; }
+.${NS}-ar-crumb-f.${NS}-ar-ftile-editing { flex:1 1 auto; }
+.${NS}-ar-crumb-f.${NS}-ar-ftile-editing > :not(.${NS}-ar-fbox) { display:none; }
+.${NS}-ar-crumb-f.${NS}-ar-ftile-editing + .${NS}-ar-crumb-gap { display:none; }
+@media (pointer:coarse) { .${NS}-ar-ftile { height:44px; } .${NS}-ar-ftile.${NS}-ar-ftile-note { height:56px; } .${NS}-ar-ftile.${NS}-ar-ftile-editing { height:auto; } .${NS}-ar-crumb > .${NS}-btn { height:40px; } }
 .${NS}-ar-n { opacity:.6; font-variant-numeric:tabular-nums; margin-left:2px; }
 
 .${NS}-ar-grid { display:grid; gap:8px; grid-template-columns:repeat(auto-fill,minmax(220px,1fr)); }
@@ -7521,7 +7724,7 @@ const DEFAULT_CSS = `/* 소르베 기본 디자인 (자유롭게 수정하세요
 @media (max-width:600px) {
   .${NS}-ar-grid { grid-template-columns:minmax(0,1fr); }
   .${NS}-ar-head { flex-wrap:wrap; }
-  .${NS}-ar-head .${NS}-ar-search { order:-1; flex:1 1 100%; }   /* 검색칸은 한 줄을 다 쓴다 — 단추에 밀려 찌그러지지 않게 */
+  .${NS}-ar-head > .${NS}-ar-search, .${NS}-ar-head > .${NS}-ar-searchbox { order:-1; flex:1 1 100%; }   /* 검색칸은 한 줄을 다 쓴다 — 단추에 밀려 찌그러지지 않게 */
 }
 /* 손가락으로 누르는 화면에서는 누를 면적을 키운다 */
 @media (pointer:coarse) {
@@ -7533,7 +7736,7 @@ const DEFAULT_CSS = `/* 소르베 기본 디자인 (자유롭게 수정하세요
   .${NS}-ar-icon, .${NS}-pk-drag, .${NS}-pk-star { width:40px; height:40px; }
   .${NS}-pk-row { min-height:52px; }
   .${NS}-st-gen { padding:11px 18px; }
-  .${NS}-st-input, .${NS}-st-title { font-size:16px; }   /* iOS 는 16px 미만 입력칸에 포커스하면 화면을 확대한다 */
+  .${NS}-st-input, .${NS}-st-title, .${NS}-st-fileinp { font-size:16px; }   /* iOS 는 16px 미만 입력칸에 포커스하면 화면을 확대한다 */
   /* 패널·창 안의 누르는 것은 전부 40px — 글자 링크(st-link)·탭·칩·편 머리까지 */
   #${NS}-panel button, .${NS}-modal button, .${NS}-menu-item { min-height:40px; }
   #${NS}-panel .${NS}-btn-icon, .${NS}-modal .${NS}-btn-icon, .${NS}-img-x { min-width:40px; min-height:40px; }
@@ -7564,13 +7767,21 @@ const DEFAULT_CSS = `/* 소르베 기본 디자인 (자유롭게 수정하세요
 .${NS}-ar-check svg { width:18px; height:18px; }
 .${NS}-ar-picked { border-color:var(--primary,#7c3aed); background:color-mix(in srgb, var(--primary,#7c3aed) 10%, var(--card,rgba(255,255,255,.03))); }
 .${NS}-ar-picked .${NS}-ar-check { color:var(--primary,#7c3aed); }
+.${NS}-ar-head { position:relative; z-index:3; }
+/* 선택 줄 — 누른 '선택' 단추 바로 아래 한 줄. 내려가도 위에 붙어 따라온다. 붙었을 때 위쪽 안여백으로 카드가 비치지 않게 ::before 로 덮는다 */
 .${NS}-ar-selbar {
-  position:sticky; bottom:0; z-index:2; display:flex; flex-wrap:wrap; align-items:center; gap:6px;
-  padding:8px 10px; margin-top:4px; border-radius:10px;
-  background:var(--card,#1b1b2b); border:1px solid var(--border,rgba(255,255,255,.12));
-  box-shadow:0 -2px 8px rgba(0,0,0,.14); font-size:var(--${NS}-fs-sm);
+  position:sticky; top:0; z-index:2; display:flex; flex-wrap:nowrap; align-items:center; gap:6px;
+  padding:8px 0; margin-top:2px; border-bottom:1px solid var(--border,rgba(255,255,255,.12));
+  background:var(--${NS}-selbar-bg, var(--background,#0f172a)); font-size:var(--${NS}-fs-sm);
 }
-.${NS}-j-arselect[aria-pressed="true"] { color:var(--primary,#7c3aed); border-color:var(--primary,#7c3aed); }
+.${NS}-ar-selbar::before { content:''; position:absolute; left:0; right:0; bottom:100%; height:32px; background:inherit; pointer-events:none; }
+.${NS}-ar-selbar > .${NS}-btn { flex-shrink:0; white-space:nowrap; height:30px; min-height:30px; box-sizing:border-box; }
+.${NS}-ar-seln { flex-shrink:0; white-space:nowrap; font-variant-numeric:tabular-nums; min-width:3.2em; }
+.${NS}-ar-selgap { flex:1 1 0; min-width:0; }
+.${NS}-ar-selbar + .${NS}-ar-body { margin-top:8px; }
+@media (pointer:coarse) { .${NS}-ar-selbar > .${NS}-btn { height:40px; min-height:40px; min-width:40px; } }
+@media (max-width:760px) { .${NS}-ar-sellabel { display:none; } .${NS}-ar-selbar { gap:4px; } .${NS}-ar-seln { min-width:0; } }
+.${NS}-j-arselect[aria-pressed="true"], .${NS}-j-arfavonly[aria-pressed="true"] { color:var(--primary,#7c3aed); border-color:var(--primary,#7c3aed); }
 .${NS}-ar-seldel:not(:disabled) { color:var(--${NS}-color-danger,#ef4444); border-color:color-mix(in srgb, var(--${NS}-color-danger,#ef4444) 45%, transparent); }
 .${NS}-tr-title { font-size:var(--srb-fs-base); }
 .${NS}-tr-scope { font-size:var(--srb-fs-sm); color:var(--muted-foreground,#94a3b8); }
@@ -7962,6 +8173,7 @@ const DEFAULT_CSS = `/* 소르베 기본 디자인 (자유롭게 수정하세요
 /* ── 앵커 팝업 메뉴 (백업 아이콘 등) ── */
 .${NS}-menu {
   position:fixed; z-index:100001; min-width:170px; max-width:280px; padding:8px;
+  max-height:calc(100vh - 16px); max-height:calc(100dvh - 16px); box-sizing:border-box; overflow-y:auto; overscroll-behavior:contain;
   display:flex; flex-direction:column; gap:2px;
   background:var(--card,#1e1e2a); color:var(--foreground,#e2e8f0);
   border:1px solid var(--${NS}-fix-line, rgba(255,255,255,.16)); border-radius:15px;   /* 8px 패딩 + 7px 항목 = 15px (동심원) */
@@ -7969,6 +8181,7 @@ const DEFAULT_CSS = `/* 소르베 기본 디자인 (자유롭게 수정하세요
   font-family:var(--font-family,-apple-system,sans-serif);
   font-size:var(--srb-fs-base);
 }
+.${NS}-menu > * { flex-shrink:0; }   /* 긴 메뉴에서 항목이 눌려 줄지 않고 메뉴가 스크롤된다 */
 .${NS}-archive { position:relative; }
 .${NS}-menu.${NS}-filterpop { position:absolute; z-index:20;
   /* 목록 위에 뜨므로 뒤 카드가 비치지 않게 — 테마의 반투명 카드색을 불투명 바탕 위에 얹는다 */
@@ -7976,7 +8189,30 @@ const DEFAULT_CSS = `/* 소르베 기본 디자인 (자유롭게 수정하세요
 .${NS}-fp-sec { display:flex; flex-direction:column; gap:6px; }
 .${NS}-fp-lb { font-size:var(--srb-fs-sm); color:var(--muted-foreground,#94a3b8); font-weight:600; }
 .${NS}-filterpop .${NS}-ar-filters { flex-wrap:wrap; overflow:visible; margin:0; padding:0; }
-.${NS}-fp-foot { display:flex; justify-content:flex-end; border-top:1px solid var(--border,rgba(255,255,255,.1)); padding-top:8px; }
+.${NS}-fp-foot { display:flex; justify-content:flex-end; align-items:center; gap:6px; border-top:1px solid var(--border,rgba(255,255,255,.1)); padding-top:8px; }
+/* 주문으로 묶기 */
+.${NS}-ig-modal { width:560px; max-width:94vw; display:flex; flex-direction:column; max-height:86vh; overflow:hidden; }
+.${NS}-ig-hd { display:flex; align-items:center; gap:8px; flex-shrink:0; }
+.${NS}-ig-hd > .${NS}-modal-title { flex:1; min-width:0; margin:0; }
+.${NS}-ig-hd > .${NS}-btn { flex-shrink:0; white-space:nowrap; }
+.${NS}-ig-range { margin-top:12px; flex-shrink:0; }
+.${NS}-ig-range > label { flex-shrink:0; font-size:var(--${NS}-fs-base); }
+.${NS}-ig-range .${NS}-range-val { min-width:84px; white-space:nowrap; }
+.${NS}-ig-list { flex:1 1 auto; min-height:0; overflow-y:auto; margin-top:12px; display:flex; flex-direction:column; gap:6px; padding:1px 2px 1px 1px; }
+.${NS}-ig-row { display:flex; align-items:flex-start; gap:9px; padding:8px 10px; border-radius:8px;
+  border:1px solid var(--border,rgba(255,255,255,.12)); }
+.${NS}-ig-on { flex-shrink:0; margin:9px 0 0; }
+.${NS}-ig-main { flex:1; min-width:0; display:flex; flex-direction:column; gap:4px; }
+.${NS}-ig-top { display:flex; align-items:center; gap:8px; min-width:0; }
+.${NS}-ig-name { flex:1; min-width:0; }
+.${NS}-ig-fixed { flex:1; min-width:0; display:inline-flex; align-items:center; gap:6px; font-weight:600; font-size:var(--${NS}-fs-base); min-height:32px; }
+.${NS}-ig-fixed > svg { width:15px; height:15px; flex-shrink:0; }
+.${NS}-ig-fixed > span { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.${NS}-ig-meta { flex-shrink:0; font-size:var(--${NS}-fs-sm); color:var(--muted-foreground,#94a3b8); white-space:nowrap; font-variant-numeric:tabular-nums; }
+.${NS}-ig-sample { font-size:var(--${NS}-fs-sm); line-height:1.45; color:var(--muted-foreground,#94a3b8);
+  display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; overflow:hidden; overflow-wrap:anywhere; }
+.${NS}-ig-sum { font-size:var(--${NS}-fs-sm); color:var(--muted-foreground,#94a3b8); white-space:nowrap; }
+.${NS}-ig-modal > .${NS}-mact { flex-shrink:0; align-items:center; }
 .${NS}-pc-wrap { display:flex; align-items:center; gap:6px; }
 .${NS}-pc-wrap > select { flex:1; min-width:0; }
 .${NS}-pc-wrap > button[hidden] { display:none; }
@@ -8504,10 +8740,12 @@ const DEFAULT_CSS = `/* 소르베 기본 디자인 (자유롭게 수정하세요
   border:1px solid var(--border,rgba(255,255,255,.12)); border-radius:7px;
 }
 .${NS}-md-table {
-  width:100%; min-width:max-content; border-collapse:collapse;
+  width:100%; border-collapse:collapse;
   color:inherit; font-size:var(--${NS}-fs-content); line-height:1.5;
 }
+/* 칸 폭은 브라우저 자동 배분(긴 내용일수록 넓게) — 넘치면 칸 안에서 줄바꿈. 한글은 낱말 단위, 긴 주소는 아무 데서나 */
 .${NS}-md-table th, .${NS}-md-table td {
+  word-break:keep-all; overflow-wrap:anywhere;
   padding:7px 10px; border-right:1px solid var(--border,rgba(255,255,255,.12));
   border-bottom:1px solid var(--border,rgba(255,255,255,.12)); vertical-align:top;
 }
@@ -9226,7 +9464,7 @@ input[type=range].${NS}-range::-webkit-slider-thumb { -webkit-appearance:none; w
           ${auto
             ? `<span class="${NS}-meta-item" style="color:var(--primary,#a78bfa)" title="자동 감지 — 열린 채팅을 따라감">${svg('sat')}자동</span>`
             : `<span class="${NS}-meta-item" style="color:var(--muted-foreground,#64748b)" title="현재 채팅에 고정됨">${svg('pin')}고정</span>`}
-          ${(c.charList && c.charList.length) ? `<button class="${NS}-btn ${NS}-btn-icon ${NS}-btn-sm ${NS}-j-refchar-global" title="참고 캐릭터 선택 (전역 기본)"${(st.settings.refCharIds&&st.settings.refCharIds.length)?' style="color:var(--primary,#7c3aed)"':''}>${svg('users')}</button>` : ''}
+          ${(c.charList && c.charList.length) ? `<button class="${NS}-btn ${NS}-btn-icon ${NS}-btn-sm ${NS}-j-refchar-global" title="참고 캐릭터 (이 채팅 기본)"${chatRefDefault(c.chatId).length?' style="color:var(--primary,#7c3aed)"':''}>${svg('users')}</button>` : ''}
         </div>`;
       if (warn) {
         if (blocked) {
@@ -9941,8 +10179,13 @@ input[type=range].${NS}-range::-webkit-slider-thumb { -webkit-appearance:none; w
     const root = doc.documentElement.style;
     root.color = cs.color; root.fontSize = cs.fontSize; root.fontFamily = cs.fontFamily;
     root.colorScheme = getComputedStyle(fr).colorScheme || 'normal';
-    const h = Math.ceil(doc.body.getBoundingClientRect().height);
-    if (h > 0) fr.style.height = `${h}px`;
+    /* 내용 높이가 틀 높이를 따라가는 꾸밈(height:100vh · min-height:100vh 등)이 있다. 틀을 낮게 두고 재면
+       그런 상자는 납작해져 안 보인다. 낮은 틀과 높은 틀에서 두 번 재서, 달라지면 높은 쪽(화면의 60%)에 맞춘다 */
+    const measure = (px) => { fr.style.height = `${px}px`; return Math.ceil(doc.body.getBoundingClientRect().height); };
+    const tall = Math.round(window.innerHeight * 0.6);
+    const low = measure(1), high = measure(tall);
+    const h = high > low + 1 ? Math.max(high, tall) : low;
+    fr.style.height = `${Math.max(h, 1)}px`;
   }
   function handleHtmlBoxLoad(e) {
     const fr = e.target;
@@ -10451,7 +10694,6 @@ input[type=range].${NS}-range::-webkit-slider-thumb { -webkit-appearance:none; w
   }
 
   let studioDrafts = {};          // { [양식ID]: { input, extra, vars } } — 양식·페이지를 오가도 적던 것이 남는다
-  let studioExtraOpen = false;    // '추가 조건' 접힘 상태 (다시 그려도 유지)
   const studioReqOpen = new Set(); // 입력 없는 양식에서 '덧붙일 요청'을 펼쳐 둔 양식 ID — 기본은 접힘
 
   /* 설명은 없으면 사용자가 틀리는 곳에만 붙인다. */
@@ -10671,7 +10913,7 @@ input[type=range].${NS}-range::-webkit-slider-thumb { -webkit-appearance:none; w
   }
   function applySideToggle() { paintStub(); }
   function studioDraft(id) {
-    return studioDrafts[id] || (studioDrafts[id] = { input: '', extra: '', vars: {}, title: '' });
+    return studioDrafts[id] || (studioDrafts[id] = { input: '', extra: '', vars: {}, title: '', folder: '', tags: '' });
   }
   /* 기본 양식 셋(분석 · 스토리 · HTML)은 주문칸을 같이 쓴다 — 쓰다가 종류를 바꿔도 쓴 글 · 붙인 이미지가 따라온다.
      선택지 값과 옵션은 양식마다 따로 둔다. 프리셋은 저마다 입력칸 모양이 달라 공유하지 않는다 */
@@ -10695,7 +10937,9 @@ input[type=range].${NS}-range::-webkit-slider-thumb { -webkit-appearance:none; w
     if (chatCache?.userName) t = t.split('{{user}}').join(chatCache.userName);
     return t;
   }
-  function studioStepKey(step) { return step.var || ('_' + step.id); }
+  // 글자 입력 단계는 같은 변수를 쓰는 선택 단계(직접 입력 → 이름 적기)와 칸이 겹치지 않게 따로 둔다
+  function studioStepKey(step) { return step.type === 'text' ? ('_t' + step.id) : (step.var || ('_' + step.id)); }
+  const condTouches = (cond, names) => !!cond && (names.has(cond.var) || condTouches(cond.and, names));
 
   /* 선택지 진행 상태. runChoiceFlow() 와 같은 규칙으로 조건을 평가하되, 팝업 대신
      "아직 안 고른 첫 단계"에서 멈춘다. 앞 단계를 바꾸면 뒤 단계가 즉시 다시 판정된다. */
@@ -10703,9 +10947,23 @@ input[type=range].${NS}-range::-webkit-slider-thumb { -webkit-appearance:none; w
   function studioChoiceState(q, picked) {
     const steps = Array.isArray(q.choices) ? q.choices : [];
     const shown = [], vars = {}, picks = {};
+    /* 글자 입력 칸은 비어 있어도 다음 단계를 가리지 않는다(칸을 채울 때마다 화면이 바뀌면 쓰기 어렵다).
+       대신 비어 있는 동안은 생성을 막고, 그 변수에 걸린 중단 조건은 아직 판정하지 않는다 */
+    const blank = new Set();
+    let waiting = false;
     for (const step of steps) {
       if (!evalChoiceCondition(step.condition, vars, picks)) continue;
-      if (step.type === 'abort') return { shown, aborted: true, complete: false, vars };
+      if (step.type === 'abort') {
+        if (condTouches(step.condition, blank)) continue;
+        return { shown, aborted: true, complete: false, vars };
+      }
+      if (step.type === 'text') {
+        shown.push(step);
+        const tv = String(picked[studioStepKey(step)] ?? '').trim();
+        if (!tv) { waiting = true; if (step.var) blank.add(step.var); }
+        else if (step.var) { vars[step.var] = tv; blank.delete(step.var); }
+        continue;
+      }
       if (!step.options?.length) continue;
       shown.push(step);
       const v = picked[studioStepKey(step)];
@@ -10719,7 +10977,65 @@ input[type=range].${NS}-range::-webkit-slider-thumb { -webkit-appearance:none; w
       if (!step.options.includes(v)) return { shown, aborted: false, complete: false, vars };
       if (step.var) vars[step.var] = v;
     }
-    return { shown, aborted: false, complete: true, vars };
+    return { shown, aborted: false, complete: !waiting, vars };
+  }
+
+  /* 옵션 — 분량 · 출력 언어 · 참고 방식 · 유저 캐릭터 · 문체. 주방 참고 줄의 단추로 여는 작은 창에 둔다
+     (참고 캐릭터 · 컨텍스트와 같은 '어떻게 만들까' 묶음). 고친 값은 그 양식에 남는다 */
+  const refShortLabel = k => String(REF_MODE_LABEL[k] || '').split(' — ')[0];
+  function studioOptSummary(q) {
+    const f = qrForm(q);
+    return [f.mode === 'plain' ? '' : FORM_LENGTH_LABEL[f.length], f.mode === 'plain' ? '' : f.language,
+      refShortLabel(f.refMode), f.mode !== 'plain' && f.pcControl ? '유저 캐릭터도 씀' : '', f.mode !== 'plain' && f.tone ? '문체 지정' : '']
+      .filter(Boolean).join(' · ');
+  }
+  function studioOptionsHtml(q) {
+    const f = qrForm(q);
+    const langs = STUDIO_LANGS.includes(f.language) ? STUDIO_LANGS : [f.language, ...STUDIO_LANGS];
+    const opt = (v, cur, label) => `<option value="${esc(v)}"${v === cur ? ' selected' : ''}>${esc(label ?? v)}</option>`;
+    // 이름 + 고르는 칸을 붙여 한 쌍 — 칸은 내용 길이만큼만. 분량 · 출력 언어는 한 줄에 둔다
+    const pick = (k, label, options) => `<span class="${NS}-st-optpair"><label class="${NS}-st-optname" for="${NS}-sto-${k}">${label}</label>
+      <select class="${NS}-set-input ${NS}-j-stopt" id="${NS}-sto-${k}" data-k="${k}">${options}</select></span>`;
+    return `${f.mode === 'plain' ? '' : `<div class="${NS}-st-optrow">
+  ${pick('length', '분량', Object.entries(FORM_LENGTH_LABEL).map(([k, v]) => opt(k, f.length, v)).join(''))}
+  ${pick('language', '언어', langs.map(v => opt(v, f.language)).join(''))}
+</div>`}
+<div class="${NS}-st-optrow ${NS}-st-optrow-fill">${pick('refMode', '참고 방식', Object.keys(REF_MODE_LABEL).map(k => opt(k, f.refMode, refShortLabel(k))).join(''))}</div>
+${f.mode === 'plain' ? '' : `<label class="${NS}-ctx-row"><input type="checkbox" class="${NS}-j-stopt" data-k="pcControl"${f.pcControl ? ' checked' : ''}>
+  유저 캐릭터의 행동·대사도 쓰기</label>`}
+${f.mode !== 'plain' && f.tone ? `<label class="${NS}-st-field"><span class="${NS}-st-label">문체·분위기 — 비우면 빠집니다</span>
+  <input class="${NS}-set-input ${NS}-j-stopt" data-k="tone" value="${esc(f.tone)}"></label>` : ''}`;
+  }
+  function applyStudioOpt(q, el) {
+    const cur = qrForm(q);
+    cur[el.dataset.k] = el.type === 'checkbox' ? el.checked : el.value;
+    if (cur.mode === 'plain' && cur.refMode === 'native') delete q.form;
+    else q.form = qrForm({ form: cur });
+    saveSt();
+  }
+  function openStudioOptions(qrId) {
+    if (popJustClosedBy()) return;   // 같은 단추를 다시 눌렀다 — 닫힌 채로 둔다
+    const q = findLib(qrId); if (!q) return;
+    const ov = popHost();
+    ov.innerHTML = `<div class="${NS}-modal ${NS}-st-optpop" style="width:max-content;max-width:calc(100vw - 16px)">
+  <div class="${NS}-modal-title">옵션</div>
+  ${studioOptionsHtml(q)}
+</div>`;
+    if (!ov.isConnected) document.body.appendChild(ov);
+    let changed = false;
+    ov.addEventListener('click', (e) => { if (e.target === ov) ov.remove(); });
+    ov.addEventListener('change', (e) => {
+      const el = e.target.closest?.(`.${NS}-j-stopt`); if (!el) return;
+      applyStudioOpt(q, el);
+      changed = true;
+      const btn = document.querySelector(`#${PANEL} .${NS}-j-stoptbtn[data-id="${q.id}"]`);
+      if (btn) btn.title = `옵션 — ${studioOptSummary(q)}`;
+    });
+    // 주방은 닫을 때 한 번만 다시 그린다 — 열린 채 다시 그리면 이 창이 붙은 단추가 사라진다
+    const done = () => { if (!changed) return; changed = false; if (panelOpen && uiPage() === 'studio') refreshStudio(); };
+    ov.addEventListener('toggle', (e) => { if (e.newState === 'closed') done(); });
+    new MutationObserver((_, mo) => { if (!ov.isConnected) { mo.disconnect(); done(); } })
+      .observe(document.body, { childList: true });
   }
 
   function studioComposerHtml(q, chatId) {
@@ -10753,6 +11069,10 @@ input[type=range].${NS}-range::-webkit-slider-thumb { -webkit-appearance:none; w
 
     const choicesHtml = cs.shown.map(step => {
       const key = studioStepKey(step);
+      if (step.type === 'text') return `<label class="${NS}-st-field">
+  <span class="${NS}-st-label">${esc(studioNameFix(step.question))}</span>
+  <input type="text" class="${NS}-set-input ${NS}-j-sttext" data-key="${esc(key)}" value="${esc(d.vars[key] || '')}" autocomplete="off">
+</label>`;
       return `<div class="${NS}-st-field">
   ${step.question ? `<span class="${NS}-st-label">${esc(studioNameFix(step.question))}</span>` : ''}
   <div class="${NS}-st-opts">${step.options.map(o => `<button type="button" class="${NS}-st-opt ${NS}-j-stpick"
@@ -10760,21 +11080,7 @@ input[type=range].${NS}-range::-webkit-slider-thumb { -webkit-appearance:none; w
 </div>`;
     }).join('');
 
-    const langs = STUDIO_LANGS.includes(f.language) ? STUDIO_LANGS : [f.language, ...STUDIO_LANGS];
-    const opt = (v, cur, label) => `<option value="${esc(v)}"${v === cur ? ' selected' : ''}>${esc(label ?? v)}</option>`;
-    // 토핑 — 분량·출력 언어·참고 모드를 한 줄에. 접혀 있어도 머리줄에 지금 값이 보인다
-    const refShort = k => String(REF_MODE_LABEL[k] || '').split(' — ')[0];
-    const toppingSummary = [f.mode === 'plain' ? '' : FORM_LENGTH_LABEL[f.length], f.mode === 'plain' ? '' : f.language,
-      refShort(f.refMode), f.mode !== 'plain' && f.pcControl ? '유저 캐릭터도 씀' : '', f.mode !== 'plain' && f.tone ? '문체 지정' : '']
-      .filter(Boolean).join(' · ');
-    const pick = (k, label, options) => `<label class="${NS}-st-pick"><span>${label}</span>
-      <select class="${NS}-set-input ${NS}-j-stopt" data-k="${k}">${options}</select></label>`;
-    const formRow = `<div class="${NS}-st-picks">
-  ${f.mode === 'plain' ? '' : pick('length', '분량', Object.entries(FORM_LENGTH_LABEL).map(([k, v]) => opt(k, f.length, v)).join(''))}
-  ${f.mode === 'plain' ? '' : pick('language', '출력 언어', langs.map(v => opt(v, f.language)).join(''))}
-  ${pick('refMode', '참고 방식', Object.keys(REF_MODE_LABEL).map(k => opt(k, f.refMode, refShort(k))).join(''))}
-</div>`;
-
+    const toppingSummary = studioOptSummary(q);
     const cx = qrCtx(chatId, q.id);
     const hasChars = !!(chatCache?.charList && chatCache.charList.length);
     const conns = _connCache || [];
@@ -10790,32 +11096,34 @@ input[type=range].${NS}-range::-webkit-slider-thumb { -webkit-appearance:none; w
 </div>
 <div class="${NS}-st-note">${note ? `<span>${esc(note)}</span>` : '<span></span>'}
   <button type="button" class="${NS}-st-link ${NS}-j-stedit" data-id="${q.id}">${isSeedForm(q.id) ? '양식 편집' : '편집'}</button></div>
-<details class="${NS}-st-more ${NS}-j-stmore"${studioExtraOpen ? ' open' : ''}>
-  <summary>옵션<span class="${NS}-st-more-sum">${esc(toppingSummary)}</span></summary>
-  <div class="${NS}-st-more-body">
-    ${formRow}
-    ${f.mode === 'plain' ? '' : `<label class="${NS}-ctx-row"><input type="checkbox" class="${NS}-j-stopt" data-k="pcControl"${f.pcControl ? ' checked' : ''}>
-      유저 캐릭터의 행동·대사도 쓰기</label>`}
-    ${f.mode !== 'plain' && f.tone ? `<label class="${NS}-st-field"><span class="${NS}-st-label">문체·분위기 — 비우면 빠집니다</span>
-      <input class="${NS}-set-input ${NS}-j-stopt" data-k="tone" value="${esc(f.tone)}"></label>` : ''}
-  </div>
-</details>
 ${choicesHtml}
 ${cs.aborted ? `<div class="${NS}-st-warn">이 선택 조합으로는 실행되지 않습니다.</div>` : ''}
-${st.settings.askTitleOnGen ? `<div class="${NS}-st-titled">
-<input type="text" class="${NS}-set-input ${NS}-st-title" data-id="${q.id}" maxlength="80" value="${esc(d.title || '')}" placeholder="제목 (비우면 ${st.settings.aiTitleOnGen ? 'AI가 지음' : '생성 시각'})" aria-label="제목">
+<details class="${NS}-st-more ${NS}-j-stfile"${st.settings.studioFileOpen ? ' open' : ''}>
+  <summary>제목 · 폴더 · 태그<span class="${NS}-st-more-sum ${NS}-j-stfilesum">${esc(studioFileSummary(d))}</span></summary>
+  <div class="${NS}-st-more-body">
+<span class="${NS}-st-clrw"><input type="text" class="${NS}-set-input ${NS}-st-title" data-id="${q.id}" maxlength="80" value="${esc(d.title || '')}" placeholder="제목 (비우면 ${st.settings.aiTitleOnGen ? 'AI가 지음' : '생성 시각'})" aria-label="제목"><button type="button" class="${NS}-st-clr ${NS}-j-stclr" tabindex="-1" aria-label="지우기" title="지우기">${svg('close')}</button></span>
+<div class="${NS}-st-file">
+  <span class="${NS}-st-file-ic" aria-hidden="true">${svg('folder')}</span>
+  <span class="${NS}-st-clrw"><input type="text" class="${NS}-set-input ${NS}-st-fileinp" data-id="${q.id}" data-k="folder" maxlength="40" list="${NS}-st-folders" value="${esc(d.folder || '')}" placeholder="폴더" aria-label="폴더"><button type="button" class="${NS}-st-clr ${NS}-j-stclr" tabindex="-1" aria-label="지우기" title="지우기">${svg('close')}</button></span>
+  <span class="${NS}-st-file-ic" aria-hidden="true">#</span>
+  <span class="${NS}-st-clrw"><input type="text" class="${NS}-set-input ${NS}-st-fileinp" data-id="${q.id}" data-k="tags" maxlength="120" list="${NS}-st-tags" value="${esc(d.tags || '')}" placeholder="태그1, 태그2" aria-label="태그"><button type="button" class="${NS}-st-clr ${NS}-j-stclr" tabindex="-1" aria-label="지우기" title="지우기">${svg('close')}</button></span>
+  <datalist id="${NS}-st-folders">${chatFolderNames(chatCache?.chatId).map(n => `<option value="${esc(n)}">`).join('')}</datalist>
+  <datalist id="${NS}-st-tags">${chatUserTags(chatCache?.chatId).map(n => `<option value="${esc(n)}">`).join('')}</datalist>
+</div>
+  </div>
+</details>
 ${reqHtml}
-</div>` : reqHtml}
 <div class="${NS}-cp-imgrow ${NS}-st-imgrow">${imageBarHtml(`qr:${q.id}`)}<span class="${NS}-cp-imghint">비전 모델 연결이 필요합니다</span></div>
 <div class="${NS}-st-ref">
   <span title="${esc(ctxSummary(cx))}">참고 · ${esc(chatCache?.chatName || '채팅 없음')} · ${esc(ctxSummary(cx))}</span>
+  <button type="button" class="${NS}-btn ${NS}-btn-icon ${NS}-btn-sm ${NS}-j-stoptbtn" data-id="${q.id}" title="옵션 — ${esc(toppingSummary)}" aria-label="옵션">${svg('note')}</button>
   ${hasChars ? `<button type="button" class="${NS}-btn ${NS}-btn-icon ${NS}-btn-sm ${NS}-j-refchar" data-id="${q.id}" title="참고 캐릭터">${svg('users')}</button>` : ''}
   <button type="button" class="${NS}-btn ${NS}-btn-icon ${NS}-btn-sm ${NS}-j-ctx" data-id="${q.id}" title="컨텍스트·토큰">${svg('sliders')}</button>
   ${connSel}
 </div>
 <div class="${NS}-st-run">${genBtn}</div>
 <div class="${NS}-st-barcode" aria-hidden="true"></div>
-${(!canRun && !cs.aborted) ? `<div class="${NS}-st-hint">선택지를 모두 고르면 생성할 수 있습니다.</div>` : ''}`;
+<div class="${NS}-st-hint ${NS}-j-sthint"${(!canRun && !cs.aborted) ? '' : ' hidden'}>${cs.shown.some(x => x.type === 'text') ? '선택지와 입력 칸을 모두 채우면 생성할 수 있습니다.' : '선택지를 모두 고르면 생성할 수 있습니다.'}</div>`;
   }
 
 
@@ -10829,7 +11137,7 @@ ${(!canRun && !cs.aborted) ? `<div class="${NS}-st-hint">선택지를 모두 고
       ctxSummary(cx), qrConn(chatId, q.id) || '', (_connCache || []).length,
       (chatCache?.charList || []).length, chatCache?.chatName || '',
       studioPresets().map(x => [x.id, x.label, !!x.fav]), SEED_FORMS.map(s => findLib(s.id)?.label), st.settings.hiddenSeeds || [],
-      !!st.settings.askTitleOnGen, !!st.settings.aiTitleOnGen,
+      !!st.settings.aiTitleOnGen, chatFolderNames(chatId), chatUserTags(chatId),
     ]);
   }
 
@@ -10875,7 +11183,7 @@ ${(!canRun && !cs.aborted) ? `<div class="${NS}-st-hint">선택지를 모두 고
     const d = studioDraft(q.id);
     const cs = studioChoiceState(q, d.vars);
     if (cs.aborted) { toast('이 선택 조합으로는 실행되지 않습니다.', 'warning'); return; }
-    if (!cs.complete) { toast('선택지를 모두 골라 주세요.', 'warning'); return; }
+    if (!cs.complete) { toast(cs.shown.some(x => x.type === 'text') ? '선택지와 입력 칸을 모두 채워 주세요.' : '선택지를 모두 골라 주세요.', 'warning'); return; }
     const hasInput = studioHasInput(q);
     // 기본 양식은 요청이 곧 지시문이다 — 비어 있으면 막는다
     if (isSeedForm(q.id) && hasInput && !String(d.input || '').trim()) {
@@ -10889,9 +11197,10 @@ ${(!canRun && !cs.aborted) ? `<div class="${NS}-st-hint">선택지를 모두 고
     const vars = Object.keys(cs.vars).length ? cs.vars : null;
     const live = document.querySelector(`.${NS}-j-studiogen[data-id="${q.id}"]`) || btn;
     const before = new Set(chatId ? resultsFor(q.id, chatId).map(r => r.id) : []);
-    // 제목 칸이 있으면 그 값을 쓴다 — 비어 있어도 창으로 다시 묻지 않는다
-    const title = st.settings.askTitleOnGen ? String(d.title || '').trim() : undefined;
-    await generate(q.id, live, extra, null, input, vars, title);
+    // 제목 칸 값을 쓴다 — 비어 있으면 AI 제목 · 생성 시각
+    const title = String(d.title || '').trim();
+    const file = studioFile(d);
+    await generate(q.id, live, extra, null, input, vars, title, undefined, undefined, null, file ? { file } : null);
     // 방금 만든 결과를 결과창에 — 그새 다른 결과를 골라 보고 있었어도 이 버튼으로 만든 것을 보여 준다
     const made = chatId && resultsFor(q.id, chatId).find(r => !before.has(r.id));
     void made;   // 결과는 픽업에 쌓인다 — 주방은 다음 주문을 받을 수 있게 그대로 둔다
@@ -10906,6 +11215,8 @@ ${(!canRun && !cs.aborted) ? `<div class="${NS}-st-hint">선택지를 모두 고
       const t = e.target;
       const gen = t.closest(`.${NS}-j-studiogen`);
       if (gen) { e.preventDefault(); e.stopPropagation(); studioGenerate(gen); return; }
+      const optb = t.closest(`.${NS}-j-stoptbtn`);
+      if (optb) { e.stopPropagation(); openStudioOptions(optb.dataset.id); return; }
       const form = t.closest(`.${NS}-j-stform`);
       if (form) {
         e.stopPropagation();
@@ -10953,7 +11264,31 @@ ${(!canRun && !cs.aborted) ? `<div class="${NS}-st-hint">선택지를 모두 고
 
     bd.addEventListener('input', (e) => {
       const tt = e.target.closest?.(`.${NS}-st-title`);
-      if (tt) { const q = findLib(tt.dataset.id); if (q) studioDraft(q.id).title = tt.value; return; }
+      const fi = e.target.closest?.(`.${NS}-st-fileinp`);
+      if (tt || fi) {
+        const q = findLib((tt || fi).dataset.id); if (!q) return;
+        const d = studioDraft(q.id);
+        if (tt) d.title = tt.value; else d[fi.dataset.k] = fi.value;
+        const sum = bd.querySelector(`.${NS}-j-stfilesum`); if (sum) sum.textContent = studioFileSummary(d);
+        return;
+      }
+      const tx = e.target.closest?.(`.${NS}-j-sttext`);
+      if (tx) {
+        /* 치는 동안에는 다시 그리지 않는다(한글 조합이 끊긴다). 단추 · 안내만 맞추고,
+           보이는 단계가 그대로면 서명을 새 값으로 맞춰 칸을 떠날 때도 다시 그리지 않는다 */
+        const q = studioForm(); if (!q) return;
+        const d = studioDraft(q.id);
+        const ids = (c) => c.shown.map(x => x.id).join() + (c.aborted ? '!' : '');
+        const before = ids(studioChoiceState(q, d.vars));
+        if (tx.value.trim()) d.vars[tx.dataset.key] = tx.value; else delete d.vars[tx.dataset.key];
+        const cs = studioChoiceState(q, d.vars);
+        const canRun = !cs.aborted && cs.complete;
+        const btn = bd.querySelector(`.${NS}-j-studiogen`); if (btn) btn.disabled = !canRun;
+        const hint = bd.querySelector(`.${NS}-j-sthint`); if (hint) hint.hidden = canRun || cs.aborted;
+        const wrap = bd.querySelector(`:scope > .${NS}-studio`);
+        if (wrap && ids(cs) === before) wrap.dataset.sig = studioSignature(q, chatCache?.chatId || null);
+        return;
+      }
       const ta = e.target.closest?.(`.${NS}-st-input`);
       if (!ta) return;
       const q = findLib(ta.dataset.id); if (!q) return;
@@ -10961,18 +11296,37 @@ ${(!canRun && !cs.aborted) ? `<div class="${NS}-st-hint">선택지를 모두 고
       if (studioHasInput(q)) d.input = ta.value; else d.extra = ta.value;
     });
 
+    // 글자 입력 칸을 떠날 때 — 그 값에 따라 보이는 단계가 달라졌으면 그때 다시 그린다
+    bd.addEventListener('change', (e) => {
+      // 다시 그리는 도중 칸이 사라지면서도 이 이벤트가 온다 — 그 자리에서 또 그리지 않게 한 박자 미룬다
+      if (e.target.closest?.(`.${NS}-j-sttext`)) setTimeout(() => { if (uiPage() === 'studio') renderStudio(bd); }, 0);
+    });
+
     bd.addEventListener('keydown', (e) => {
-      const inTitle = e.key === 'Enter' && !e.isComposing && e.target.closest?.(`.${NS}-st-title`);
+      const inTitle = e.key === 'Enter' && !e.isComposing && e.target.closest?.(`.${NS}-st-title, .${NS}-j-sttext`);
       if (!inTitle && !(e.key === 'Enter' && (e.ctrlKey || e.metaKey))) return;
-      const ta = e.target.closest?.(`.${NS}-st-input, .${NS}-st-title`);
+      const ta = e.target.closest?.(`.${NS}-st-input, .${NS}-st-title, .${NS}-j-sttext`);
       if (!ta) return;
       e.preventDefault();
       const btn = bd.querySelector(`.${NS}-j-studiogen`);
       if (btn && !btn.disabled) studioGenerate(btn);
     });
 
+    // 지우기 × — 누를 때 칸이 포커스를 잃으면 ×가 숨어 클릭이 사라진다. 눌림에서 포커스를 지킨다
+    bd.addEventListener('mousedown', (e) => {
+      if (e.target.closest?.(`.${NS}-j-stclr`)) e.preventDefault();
+    }, true);
+    bd.addEventListener('click', (e) => {
+      const x = e.target.closest?.(`.${NS}-j-stclr`); if (!x) return;
+      e.preventDefault(); e.stopPropagation();
+      const inp = x.parentElement?.querySelector('input'); if (!inp) return;
+      inp.value = '';
+      inp.dispatchEvent(new Event('input', { bubbles: true }));   // 초안 · 접힌 줄 요약을 같은 길로 맞춘다
+      inp.focus();
+    }, true);
+
     bd.addEventListener('toggle', (e) => {
-      if (e.target.classList?.contains(`${NS}-j-stmore`)) studioExtraOpen = e.target.open;
+      if (e.target.classList?.contains(`${NS}-j-stfile`) && !!st.settings.studioFileOpen !== e.target.open) { st.settings.studioFileOpen = e.target.open; saveSt(); }
       if (e.target.classList?.contains(`${NS}-j-streq`)) {
         if (e.target.open) studioReqOpen.add(e.target.dataset.id); else studioReqOpen.delete(e.target.dataset.id);
       }
@@ -10983,13 +11337,8 @@ ${(!canRun && !cs.aborted) ? `<div class="${NS}-st-hint">선택지를 모두 고
       const el = e.target.closest?.(`.${NS}-j-stopt`);
       if (!el) return;
       const q = studioForm(); if (!q) return;
-      const cur = qrForm(q);
-      const k = el.dataset.k;
-      cur[k] = el.type === 'checkbox' ? el.checked : el.value;
-      if (cur.mode === 'plain' && cur.refMode === 'native') delete q.form;
-      else q.form = qrForm({ form: cur });
-      saveSt();
-      if (k === 'refMode') refreshStudio();
+      applyStudioOpt(q, el);
+      if (el.dataset.k === 'refMode') refreshStudio();
     });
   }
 
@@ -11005,9 +11354,16 @@ ${(!canRun && !cs.aborted) ? `<div class="${NS}-st-hint">선택지를 모두 고
    * ══════════════════════════════════════════════════════════ */
   let archiveScope = 'chat';    // 'chat' | 'all'
   const archiveChats = new Set();   // 전체 보기에서 고른 채팅방 (비었으면 모두)
-  let archiveForm = 'all';      // 'all' | 'fav' | 양식 ID
+  let archiveForm = 'all';      // 'all' | 양식 ID
+  let archiveFav = false;       // ★ 만 보기 — 머리줄 단추. 양식 · 태그 · 폴더 거르기와 같이 걸린다
   let archiveFolder = null;     // 이 채팅: 폴더 ID · 전체: 'n:폴더이름' · '__none' = 폴더 밖
   let archiveQuery = '';
+  let archiveQueryIn = 'all';   // 검색할 곳 — 'all' | 'title' | 'input' | 'content'
+  const ARCHIVE_QUERY_KEYS = {
+    all: ['title', 'content', 'translation', 'inputText', 'instruction'],
+    title: ['title'], input: ['inputText', 'instruction'], content: ['content', 'translation'],
+  };
+  const archiveQueryKeys = () => ARCHIVE_QUERY_KEYS[archiveQueryIn] || ARCHIVE_QUERY_KEYS.all;
   let archiveTag = null;        // 내 태그 하나로 거르기 (없으면 전체)
   let _filterOpen = false;      // 거르기 창이 열려 있나 — 목록을 다시 그려도 열린 채로
   /* 내 태그 — 결과 묶음(루트)에 붙는다. 양식·폴더·이어쓰기 같은 자동 태그와 따로 보인다. */
@@ -11172,20 +11528,44 @@ ${(!canRun && !cs.aborted) ? `<div class="${NS}-st-hint">선택지를 모두 고
      결과창과 같은 출력 정규식을 먼저 거친다 — 정규식으로 숨긴 부분이 카드 미리보기에 새지 않게. */
   function archiveExcerpt(root, q) {
     const raw = String(root?.content || '');
-    if (looksLikeHtml(raw.replace(RX_CODEBLOCK, ''))) {
-      const t = raw.match(/<title[^>]*>([^<]*)<\/title>/i)?.[1]?.trim();
-      return t ? `HTML · ${t}` : 'HTML 문서';
-    }
-    return applyOutputRegex(raw, q, root)
+    const plain = (text) => applyOutputRegex(text, q, root)
       .replace(/```[\s\S]*?```/g, ' ')
       .replace(/<(style|script)\b[\s\S]*?<\/\1>/gi, ' ').replace(/<[^>]+>/g, ' ')   // 정규식이 넣은 태그는 글자만 남긴다
-      .replace(/[#>*_`~|]/g, '').replace(/\s+/g, ' ').trim().slice(0, 140);
+      .replace(/[#>*_`~|]/g, '').replace(/\s+/g, ' ').trim();
+    // 글 자체에 HTML 이 들어 있으면(```html 로 감싼 것 포함) HTML 결과다. 표시 정규식이 넣는 상자는 원문에 없어 여기 걸리지 않는다
+    if (segIsHtml(root)) {
+      const t = raw.match(/<title[^>]*>([^<]*)<\/title>/i)?.[1]?.trim();
+      const label = t ? `HTML · ${t}` : 'HTML 문서';
+      /* HTML 문서 뒤에 이어 쓴 글(롤플레이 등)이 있으면 그 앞부분을 같이 보여 준다 — 'HTML 문서'만으로는 카드를 구별할 수 없다.
+         뒤에 글이 없으면 문서 앞에 쓴 글을 쓴다. 문서 안의 글자는 쓰지 않는다(꾸밈용 낱말이 섞인다) */
+      const side = plain(htmlSideText(raw));
+      return side.length >= 8 ? `${t ? label : 'HTML'} · ${side}`.slice(0, 160) : label;
+    }
+    const out = plain(raw);
+    if (out) return out.slice(0, 140);
+    // 코드블록뿐인 결과 — 바깥 글이 없으니 블록 안 글자를 보여 준다(울타리와 언어 이름만 뗀다)
+    return (plain(raw.replace(/```[^\n`]*\n([\s\S]*?)```/g, '$1').replace(/```/g, ' '))).slice(0, 140);
+  }
+  // HTML 문서 바깥의 글 — 마지막 블록 태그가 닫힌 뒤의 글, 없으면 첫 블록 태그 앞의 글
+  function htmlSideText(raw) {
+    const text = raw.replace(RX_CODEBLOCK, ' ');
+    const isBlock = (name) => !RX_INLINE_TAG_NAME.test(name) && name.toLowerCase() !== 'blockquote';
+    let lastEnd = -1, firstStart = -1, m;
+    const rx = /<(\/?)([a-z][a-z0-9-]*)\b[^>]*>/gi;
+    while ((m = rx.exec(text)) !== null) {
+      if (!isBlock(m[2])) continue;
+      if (firstStart < 0) firstStart = m.index;
+      lastEnd = m.index + m[0].length;
+    }
+    if (lastEnd < 0) return text;   // HTML 이 전부 코드블록 안에 있다 — 바깥 글이 곧 이어 쓴 글
+    const after = text.slice(lastEnd);
+    return after.trim() ? after : text.slice(0, firstStart);
   }
   // 검색어가 들어 있는 첫 편(보이는 타래 기준). 1번에서 찾았거나 검색 중이 아니면 null
   function archiveSearchPart(root) {
     const query = archiveQuery.trim().toLocaleLowerCase('ko');
     if (!query) return null;
-    const has = n => ['title', 'content', 'translation', 'inputText', 'instruction'].some(k => String(n?.[k] || '').toLocaleLowerCase('ko').includes(query));
+    const has = n => archiveQueryKeys().some(k => String(n?.[k] || '').toLocaleLowerCase('ko').includes(query));
     const path = activePath(root);
     if (has(path[0])) return null;
     const i = path.findIndex(has);
@@ -11242,7 +11622,7 @@ ${(!canRun && !cs.aborted) ? `<div class="${NS}-st-hint">선택지를 모두 고
   <div class="${NS}-ar-top">
     <div class="${NS}-ar-tags">
       <span class="${NS}-tag ${NS}-tag-${archiveModeClass(q)}">${esc(q.label)}</span>
-      ${folder ? `<span class="${NS}-tag ${NS}-tag-folder">${svg('folder')}${esc(folder.name)}</span>` : ''}
+      ${folder && !(archiveFolder && archiveFolder !== '__none') ? `<span class="${NS}-tag ${NS}-tag-folder" title="${esc(folder.name)}">${svg('folder')}<span class="${NS}-ar-fname">${esc(folder.name)}</span></span>` : ''}
       ${hitPart ? `<span class="${NS}-tag ${NS}-tag-soft">${hitPart.n}편에서 찾음</span>` : ''}
     </div>
     ${check}
@@ -11262,27 +11642,181 @@ ${(!canRun && !cs.aborted) ? `<div class="${NS}-st-hint">선택지를 모두 고
     let list = archiveEntries();
     if (archiveIsAll() && archiveChats.size) list = list.filter(e => archiveChats.has(e.chatId));
     if (archiveTag) list = list.filter(e => e.tags.includes(archiveTag));
-    if (archiveForm === 'fav') list = list.filter(e => e.fav);
-    else if (archiveForm !== 'all') list = list.filter(e => e.q.id === archiveForm);
+    if (archiveFav) list = list.filter(e => e.fav);
+    if (archiveForm !== 'all') list = list.filter(e => e.q.id === archiveForm);
     if (archiveFolder === '__none') list = list.filter(e => !e.folder);
     else if (archiveFolder?.startsWith('n:')) list = list.filter(e => e.folder?.name === archiveFolder.slice(2));
     else if (archiveFolder) list = list.filter(e => e.folder?.id === archiveFolder);
     const query = archiveQuery.trim().toLocaleLowerCase('ko');
     if (query) {
-      const hitNode = n => String(n?.title || '').toLocaleLowerCase('ko').includes(query)
-        || String(n?.content || '').toLocaleLowerCase('ko').includes(query)
-        || String(n?.translation || '').toLocaleLowerCase('ko').includes(query)
-        || String(n?.inputText || '').toLocaleLowerCase('ko').includes(query)
-        || String(n?.instruction || '').toLocaleLowerCase('ko').includes(query)
+      const keys = archiveQueryKeys();
+      const hitNode = n => keys.some(k => String(n?.[k] || '').toLocaleLowerCase('ko').includes(query))
         || (Array.isArray(n?.children) && n.children.some(hitNode));
-      list = list.filter(e => hitNode(e.root)
-        || e.folder?.name?.toLocaleLowerCase('ko').includes(query)
+      // 폴더 · 태그 · 채팅방 이름은 '전체'에서만 — 제목 · 주문 · 내용으로 좁히면 그 칸만 본다
+      list = list.filter(e => hitNode(e.root) || (archiveQueryIn === 'all' && (
+        e.folder?.name?.toLocaleLowerCase('ko').includes(query)
         || e.tags.some(t => t.toLocaleLowerCase('ko').includes(query))
-        || (archiveIsAll() && String(e.chatName).toLocaleLowerCase('ko').includes(query)));
+        || (archiveIsAll() && String(e.chatName).toLocaleLowerCase('ko').includes(query)))));
     }
-    list.sort((a, b) => b.last - a.last);
-    if (st.settings.favPinTop && archiveForm !== 'fav') list = [...list.filter(e => e.fav), ...list.filter(e => !e.fav)];
+    list.sort((a, b) => b.last - a.last);   // 늘 최근 순 — ★ 를 위로 올리면 방금 만든 결과가 밀린다. ★ 만 보기는 머리줄 단추
+    /* 폴더에 든 결과는 폴더 칸 하나로 접는다 — 폴더를 고르지 않았고 검색 중이 아닐 때만.
+       폴더는 양식 · 채팅마다 따로라 거르기 창처럼 이름으로 묶는다. 돌려주는 목록은 폴더 밖 결과뿐이고,
+       접힌 폴더는 folded 에 단다(선택 · 범위 고르기는 화면에 보이는 카드만 다룬다) */
+    if (!archiveFolder && !query) {
+      const by = new Map();
+      for (const e of list) {
+        if (!e.folder) continue;
+        let g = by.get(e.folder.name);
+        if (!g) by.set(e.folder.name, g = { name: e.folder.name, n: 0, last: 0 });
+        g.n += 1; if (e.last > g.last) g.last = e.last;
+      }
+      if (by.size) {
+        const loose = list.filter(e => !e.folder);
+        loose.folded = [...by.values()].sort((a, b) => b.last - a.last);
+        return loose;
+      }
+    }
     return list;
+  }
+
+  /* 폴더 이름 바꾸기 — 폴더 칸은 이름으로 묶은 것이라, 지금 범위에서 그 이름인 폴더를 모두 바꾼다.
+     이미 있는 이름으로 바꾸면 보관함에서는 한 칸으로 합쳐 보인다 */
+  function renameArchiveFolders(from, to) {
+    const next = String(to || '').replace(/\s+/g, ' ').trim().slice(0, 60);
+    if (!next || next === from) return false;
+    const seen = new Set();
+    for (const e of archiveEntries()) if (e.folder && e.folder.name === from) seen.add(e.folder);
+    if (!seen.size) return false;
+    seen.forEach(f => { f.name = next; });
+    if (archiveFolder === 'n:' + from) archiveFolder = 'n:' + next;
+    saveSt();
+    return true;
+  }
+  /* 폴더 메모 — 이름만으로는 무엇을 모았는지 알기 어려울 때 쓰는 한 줄. 이름처럼 지금 범위에서 그 이름인 폴더에 모두 적는다 */
+  const FOLDER_NOTE_MAX = 120;
+  const folderNoteText = (v) => String(v || '').replace(/\s+/g, ' ').trim().slice(0, FOLDER_NOTE_MAX);
+  function archiveFolderNote(name) {
+    for (const e of archiveEntries()) if (e.folder && e.folder.name === name && e.folder.note) return e.folder.note;
+    return '';
+  }
+  function setArchiveFolderNote(name, note) {
+    const next = folderNoteText(note);
+    if (next === archiveFolderNote(name)) return false;
+    const seen = new Set();
+    for (const e of archiveEntries()) if (e.folder && e.folder.name === name) seen.add(e.folder);
+    if (!seen.size) return false;
+    seen.forEach(f => { if (next) f.note = next; else delete f.note; });
+    saveSt();
+    return true;
+  }
+  /* 폴더 지우기 — 안의 결과는 지우지 않고 폴더 밖으로 낸다. 이름으로 묶은 칸이라 지금 범위에서 그 이름인 폴더를 모두 지운다 */
+  function deleteArchiveFolders(name) {
+    const hit = new Map();   // 폴더 객체 → { chatId, qrId, n }
+    for (const e of archiveEntries()) {
+      if (!e.folder || e.folder.name !== name) continue;
+      const h = hit.get(e.folder) || { chatId: e.chatId, qrId: e.q.id, n: 0 };
+      h.n += 1; hit.set(e.folder, h);
+    }
+    if (!hit.size) return 0;
+    let n = 0;
+    for (const [folder, h] of hit) {
+      const state = resultFolderState(h.chatId, h.qrId);
+      Object.keys(state.map).forEach(rid => { if (state.map[rid] === folder.id) delete state.map[rid]; });
+      state.folders = state.folders.filter(f => f.id !== folder.id);
+      n += h.n;
+    }
+    saveSt();
+    return n;
+  }
+  // 지금 범위의 폴더 — 이름으로 묶어 최근에 쓴 순. 거르기와 상관없이 전부
+  function archiveFolderGroups() {
+    const by = new Map();
+    for (const e of archiveEntries()) {
+      if (!e.folder) continue;
+      let g = by.get(e.folder.name);
+      if (!g) by.set(e.folder.name, g = { name: e.folder.name, n: 0, last: 0, note: '' });
+      g.n += 1; if (e.last > g.last) g.last = e.last;
+      if (!g.note && e.folder.note) g.note = e.folder.note;
+    }
+    return [...by.values()].sort((a, b) => b.last - a.last);
+  }
+  /* 폴더 창 — 채팅 고르기처럼 따로 뜨는 목록. 폴더를 목록 위에 깔면 폰에서 결과가 밀려 내려간다.
+     누르면 그 폴더로 들어가고, 연필로 이름을 그 자리에서 고친다 */
+  function openArchiveFolderPicker(bd) {
+    if (popJustClosedBy()) return;
+    const ov = popHost();
+    ov.innerHTML = `
+<div class="${NS}-modal ${NS}-ar-fmodal">
+  <div class="${NS}-modal-title">${svg('folder')} 폴더</div>
+  <div class="${NS}-cp-top">
+    <input type="search" class="${NS}-search ${NS}-cp-search" placeholder="폴더 이름 검색" aria-label="폴더 검색">
+  </div>
+  <div class="${NS}-ar-flist" id="${NS}-ar-flist"></div>
+  <div class="${NS}-mact"><button type="button" class="${NS}-btn ${NS}-btn-ghost" id="${NS}-ar-fclose">닫기</button></div>
+</div>`;
+    if (!ov.isConnected) document.body.appendChild(ov);
+    const close = () => ov.remove();
+    ov.addEventListener('click', e => { if (e.target === ov) close(); });
+    ov.querySelector(`#${NS}-ar-fclose`).addEventListener('click', close);
+    const list = ov.querySelector(`#${NS}-ar-flist`), search = ov.querySelector(`.${NS}-cp-search`);
+    const draw = () => {
+      const all = archiveFolderGroups();
+      const qy = search.value.trim().toLocaleLowerCase('ko');
+      const hit = all.filter(f => !qy || f.name.toLocaleLowerCase('ko').includes(qy) || f.note.toLocaleLowerCase('ko').includes(qy));
+      const cur = archiveFolder?.startsWith('n:') ? archiveFolder.slice(2) : null;
+      list.innerHTML = !all.length ? `<div class="${NS}-empty" style="padding:16px"><div>폴더가 없습니다.</div></div>`
+        : !hit.length ? `<div class="${NS}-empty" style="padding:16px"><div>"${esc(search.value.trim())}" 에 맞는 폴더가 없습니다.</div></div>`
+        : hit.map(f => `<div class="${NS}-ar-ftile${f.note ? ' ' + NS + '-ar-ftile-note' : ''}" data-name="${esc(f.name)}"${cur === f.name ? ' aria-current="true"' : ''}>
+  <button type="button" class="${NS}-ar-fopen" title="${esc(f.note ? f.name + ' — ' + f.note : f.name)}">
+    ${svg('folder')}<span class="${NS}-ar-ftext"><span class="${NS}-ar-fname">${esc(f.name)}</span>${f.note ? `<span class="${NS}-ar-fnote">${esc(f.note)}</span>` : ''}</span><span class="${NS}-ar-n">${f.n}</span></button>
+  <button type="button" class="${NS}-ar-icon ${NS}-j-arfrename" aria-label="폴더 이름 · 메모 고치기" title="이름 · 메모">${svg('edit')}</button>
+</div>`).join('');
+    };
+    draw();
+    search.addEventListener('input', draw);
+    list.addEventListener('click', (e) => {
+      const tile = e.target.closest(`.${NS}-ar-ftile`); if (!tile) return;
+      if (e.target.closest(`.${NS}-j-arfrename`)) {
+        editArchiveFolderName(tile, () => { const keep = list.scrollTop; draw(); list.scrollTop = keep; renderArchive(bd); });
+        return;
+      }
+      if (!e.target.closest(`.${NS}-ar-fopen`)) return;
+      archiveFolder = 'n:' + tile.dataset.name; archiveLimit = ARCHIVE_STEP;
+      close(); renderArchive(bd); bd.scrollTop = 0;
+    });
+  }
+  // 그 자리에서 이름과 메모를 고친다. 두 칸 사이를 오갈 때는 닫지 않고, 밖으로 나가면 저장한다
+  function editArchiveFolderName(tile, done) {
+    if (tile.querySelector(`.${NS}-ar-fbox`)) return;
+    const from = tile.dataset.name;
+    const box = document.createElement('div');
+    box.className = `${NS}-ar-fbox`;
+    box.innerHTML = `<input type="text" class="${NS}-ar-fedit" maxlength="60" aria-label="폴더 이름">
+<input type="text" class="${NS}-ar-fedit ${NS}-ar-fedit-note" maxlength="${FOLDER_NOTE_MAX}" placeholder="메모" aria-label="폴더 메모">`;
+    const [input, note] = box.querySelectorAll('input');
+    input.value = from; note.value = archiveFolderNote(from);
+    tile.classList.add(`${NS}-ar-ftile-editing`);
+    tile.insertBefore(box, tile.firstChild);
+    input.focus(); input.select();
+    let closed = false;
+    const finish = (save) => {
+      if (closed) return; closed = true;
+      let changed = false;
+      if (save) {
+        changed = setArchiveFolderNote(from, note.value);          // 이름을 바꾸기 전에 — 옛 이름으로 찾는다
+        changed = renameArchiveFolders(from, input.value) || changed;
+      }
+      if (changed) { done(); return; }
+      box.remove(); tile.classList.remove(`${NS}-ar-ftile-editing`);
+    };
+    box.addEventListener('keydown', (e) => {
+      e.stopPropagation();
+      if (e.isComposing) return;
+      if (e.key === 'Enter') { e.preventDefault(); finish(true); }
+      else if (e.key === 'Escape') { e.preventDefault(); finish(false); }
+    });
+    box.addEventListener('click', e => e.stopPropagation());
+    box.addEventListener('focusout', (e) => { if (!box.contains(e.relatedTarget)) finish(true); });
   }
 
   function archiveGridHtml() {
@@ -11300,13 +11834,264 @@ ${(!canRun && !cs.aborted) ? `<div class="${NS}-st-hint">선택지를 모두 고
       return `<div class="${NS}-empty ${NS}-ar-empty"><div>${archiveIsAll() ? '결과가 없습니다.' : '이 채팅에 결과가 없습니다.'}</div>
       <button type="button" class="${NS}-st-link ${NS}-j-page" data-page="studio">주방으로 가기</button></div>`;
     }
-    if (!list.length) return `<div class="${NS}-empty ${NS}-ar-empty"><div>조건에 맞는 결과가 없습니다.</div></div>`;
+    const folded = list.folded || [];
+    // 폴더 안 — 돌아가는 줄. '폴더 밖'은 폴더가 아니라 거르기라 줄을 그리지 않는다
+    const inFolder = archiveFolder && archiveFolder !== '__none';
+    const folderName = !inFolder ? '' : archiveFolder.startsWith('n:') ? archiveFolder.slice(2) : (list[0]?.folder?.name || '폴더');
+    const crumb = inFolder ? `<div class="${NS}-ar-crumb">
+  <button type="button" class="${NS}-btn ${NS}-btn-ghost ${NS}-btn-sm ${NS}-j-arfolder" data-fid="">← 보관함</button>
+  <span class="${NS}-ar-crumb-f" data-name="${esc(folderName)}">
+    <b class="${NS}-ar-crumb-name" title="${esc(folderName)}">${svg('folder')}<span>${esc(folderName)}</span></b>
+    <span class="${NS}-ar-n">${list.length}</span>
+    <button type="button" class="${NS}-ar-icon ${NS}-j-arcrename" aria-label="폴더 이름 · 메모 고치기" title="이름 · 메모">${svg('edit')}</button>
+  </span>
+  <div class="${NS}-ar-crumb-gap"></div>
+  <button type="button" class="${NS}-btn ${NS}-btn-ghost ${NS}-btn-sm ${NS}-tr-del ${NS}-j-arfdel" data-name="${esc(folderName)}" title="폴더만 지우고 안의 결과는 폴더 밖으로">폴더 삭제</button>
+</div>${(() => { const note = archiveFolderNote(folderName); return note ? `<div class="${NS}-ar-crumb-note">${esc(note)}</div>` : ''; })()}` : '';
+    if (!list.length && !folded.length) return `${crumb}<div class="${NS}-empty ${NS}-ar-empty"><div>조건에 맞는 결과가 없습니다.</div></div>`;
+    if (!list.length) return `<div class="${NS}-empty ${NS}-ar-empty"><div>폴더 밖에는 결과가 없습니다.</div>
+      <button type="button" class="${NS}-btn ${NS}-btn-primary ${NS}-btn-sm ${NS}-j-arfolders">폴더 보기</button></div>`;
     const shown = list.slice(0, archiveLimit);
-    return `<div class="${NS}-ar-grid${archiveListView() ? ' ' + NS + '-ar-list' : ''}">${shown.map(archiveCardHtml).join('')}</div>
+    return `${crumb}${shown.length ? `<div class="${NS}-ar-grid${archiveListView() ? ' ' + NS + '-ar-list' : ''}">${shown.map(archiveCardHtml).join('')}</div>` : ''}
 ${list.length > shown.length ? `<button type="button" class="${NS}-btn ${NS}-btn-ghost ${NS}-ar-more ${NS}-j-armore">더 보기 · ${list.length - shown.length}개 남음</button>` : ''}`;
   }
 
   // 거르기 창 안 한 구역 — 이름 줄 + 칩들
+  /* ── 주문으로 묶기 ─────────────────────────────────────────────
+   * 1편에 넣은 주문(inputText)이 얼마나 같은지로 폴더 밖 결과를 폴더에 넣는다. 저절로 넣지 않고,
+   * 창에서 비율을 맞추며 묶음을 미리 본 뒤 고른 것만 적용한다(되돌리기 있음).
+   *   · 같은 양식 안에서만 묶는다. 폴더는 채팅 · 양식마다 따로라 채팅마다 같은 이름의 폴더를 쓴다
+   *   · 이미 폴더에 든 결과는 옮기지 않는다. 다만 그 폴더의 주문과 비슷한 새 결과는 그 폴더로 들어간다
+   *   · 비율 = 글자 두 개씩 끊은 조각이 겹치는 정도(다이스 계수). 공백 · 대소문자 차이는 같은 것으로 본다 */
+  let _inputGroupPct = 100;
+  const igNorm = (t) => String(t || '').toLocaleLowerCase('ko').replace(/\s+/g, ' ').trim();
+  function igGrams(t) {
+    const m = new Map();
+    for (let i = 0; i < t.length - 1; i++) { const g = t.slice(i, i + 2); m.set(g, (m.get(g) || 0) + 1); }
+    return m;
+  }
+  function igSim(a, b) {   // a · b: { text, grams, n }
+    if (a.text === b.text) return 1;
+    if (!a.n || !b.n) return 0;
+    const [x, y] = a.grams.size <= b.grams.size ? [a, b] : [b, a];
+    let hit = 0;
+    for (const [g, c] of x.grams) { const d = y.grams.get(g); if (d) hit += Math.min(c, d); }
+    return (2 * hit) / (a.n + b.n);
+  }
+  const igKey = (t) => { const text = igNorm(t); return { text, grams: igGrams(text), n: Math.max(0, text.length - 1) }; };
+  const igFolderName = (t) => {
+    const one = String(t || '').replace(/\s+/g, ' ').trim();
+    return one.length > 24 ? `${one.slice(0, 24).trim()}…` : one;
+  };
+  /* 지금 보관함 범위(이 채팅 · 전체)에서 묶음을 찾는다 → [{ q, name, sample, existing, items:[entry] }]
+     existing: 이미 있는 폴더로 들어가는 묶음(이름을 못 바꾼다) */
+  function inputGroups(pct) {
+    const need = Math.min(1, Math.max(0, pct / 100));
+    const byForm = new Map();
+    for (const e of archiveEntries()) {
+      const input = String(e.root?.inputText || '').trim();
+      if (!input) continue;
+      if (!byForm.has(e.q.id)) byForm.set(e.q.id, []);
+      byForm.get(e.q.id).push({ e, input, key: igKey(input) });
+    }
+    const out = [];
+    for (const rows of byForm.values()) {
+      rows.sort((a, b) => (Date.parse(a.e.root.ts) || 0) - (Date.parse(b.e.root.ts) || 0));   // 먼저 만든 것이 묶음의 기준
+      const groups = [];
+      // 이미 있는 폴더 — 이름마다 하나, 그 폴더에 든 결과의 주문이 기준
+      for (const r of rows.filter(r => r.e.folder)) {
+        let g = groups.find(x => x.existing && x.name === r.e.folder.name);
+        if (!g) groups.push(g = { q: r.e.q, name: r.e.folder.name, sample: r.input, existing: true, keys: [], items: [] });
+        g.keys.push(r.key);
+      }
+      for (const r of rows.filter(r => !r.e.folder)) {
+        let best = null, bestSim = 0;
+        for (const g of groups) {
+          let sim = 0;
+          for (const k of g.keys) { const v = igSim(k, r.key); if (v > sim) sim = v; if (sim === 1) break; }
+          if (sim >= need && sim > bestSim) { best = g; bestSim = sim; }
+        }
+        if (!best) groups.push(best = { q: r.e.q, name: igFolderName(r.input), sample: r.input, existing: false, keys: [r.key], items: [] });
+        best.items.push(r.e);
+      }
+      // 새 폴더는 둘 이상 모였을 때만, 있는 폴더는 하나라도 들어가면 보인다
+      out.push(...groups.filter(g => g.existing ? g.items.length >= 1 : g.items.length >= 2));
+    }
+    return out.sort((a, b) => b.items.length - a.items.length);
+  }
+  function applyInputGroups(picked) {
+    const moved = [], made = [];
+    for (const g of picked) {
+      const name = String(g.name || '').trim();
+      if (!name) continue;
+      for (const e of g.items) {
+        const fs = resultFolderState(e.chatId, e.q.id);
+        if (fs.map[e.root.id]) continue;   // 창을 열어 둔 사이 다른 폴더에 들어갔다
+        let f = fs.folders.find(x => x.name === name);
+        if (!f) {
+          f = createResultFolder(e.chatId, e.q.id, name);
+          if (f) { made.push({ chatId: e.chatId, qid: e.q.id, fid: f.id }); const note = folderNoteText(g.sample); if (note && note !== name) f.note = note; }
+        }
+        if (!f) continue;
+        fs.map[e.root.id] = f.id;
+        moved.push({ chatId: e.chatId, qid: e.q.id, rid: e.root.id, fid: f.id });
+      }
+    }
+    return { moved, made };
+  }
+  function undoInputGroups({ moved, made }) {
+    for (const m of moved) { const fs = resultFolderState(m.chatId, m.qid); if (fs.map[m.rid] === m.fid) delete fs.map[m.rid]; }
+    for (const m of made) {
+      const fs = resultFolderState(m.chatId, m.qid);
+      if (Object.values(fs.map).includes(m.fid)) continue;   // 그사이 다른 결과를 넣었으면 폴더는 둔다
+      fs.folders = fs.folders.filter(f => f.id !== m.fid);
+    }
+  }
+  /* 폴더 이름을 AI 가 짓는다 — 주문 앞부분을 자른 이름은 길고 서로 비슷해 보인다.
+     제목 짓기와 같은 가벼운 길(히스토리 · 캐릭터 · 프리셋 없이 지시문만)과 같은 연결을 쓴다 */
+  const FOLDER_NAME_MAX = 20;
+  const FOLDER_NAME_PROMPT = [
+    '아래 주문마다 폴더 이름을 하나씩 붙인다. 주문은 사용자가 글을 주문하며 적은 요청이다.',
+    `- 주문의 핵심 소재 · 상황이 드러나는 짧은 명사구로 쓴다. 공백을 포함해 ${FOLDER_NAME_MAX}자를 넘기지 않는다.`,
+    '- 이름끼리 서로 구별되게 쓴다. 주문에 없는 내용을 지어내지 않는다.',
+    '- 주문과 같은 언어로 쓴다. 따옴표 · 마침표 · 설명 · 머리말 없이 이름만 쓴다.',
+    '',
+    '출력 형식: 한 줄에 하나씩 "번호. 이름". 주문 수만큼만 쓴다.',
+  ].join('\n');
+  async function requestFolderNames(chatId, inputs, signal) {
+    const out = [];
+    for (let at = 0; at < inputs.length; at += 30) {
+      const part = inputs.slice(at, at + 30);
+      const directive = [
+        FOLDER_NAME_PROMPT, '',
+        ...part.map((t, i) => `===== ${i + 1}번 주문 =====\n${String(t).replace(/\s+/g, ' ').trim().slice(0, 600)}`),
+        '===== 끝 =====',
+      ].join('\n');
+      const body = {
+        chatId, streaming: true, skipPreset: true,
+        promptParts: {
+          includeHistory: false, includePersona: false, includeCharacters: false, includeLorebook: false,
+          presetText: directive, extensionBlocks: [],
+          order: ['presetText'],
+        },
+      };
+      const conn = st.settings.titleConnectionId || st.settings.connectionId;
+      if (conn) body.connectionId = conn;
+      const res = await POST_STREAM_COMPLETE('/generate/dryRun', body, signal);
+      out.push(...parseBatchTitles(res?.content || '', part.length).map(t => {
+        const one = String(t || '').replace(/\s+/g, ' ').trim();
+        return one.length > FOLDER_NAME_MAX ? one.slice(0, FOLDER_NAME_MAX).trim() : one;
+      }));
+    }
+    return out;
+  }
+  function openInputGroupModal() {
+    const ov = mkOverlay();
+    ov.innerHTML = `
+<div class="${NS}-modal ${NS}-ig-modal">
+  <div class="${NS}-ig-hd">
+    <div class="${NS}-modal-title">${svg('folder')} 주문으로 묶기</div>
+    <button type="button" class="${NS}-btn ${NS}-btn-ghost ${NS}-btn-sm" id="${NS}-ig-ai" title="고른 묶음의 폴더 이름을 AI 가 ${FOLDER_NAME_MAX}자 안으로 짓기">AI 이름</button>
+  </div>
+  <div class="${NS}-range-row ${NS}-ig-range">
+    <label for="${NS}-ig-pct">같은 정도</label>
+    <input type="range" class="${NS}-range" id="${NS}-ig-pct" min="50" max="100" step="5" value="${_inputGroupPct}">
+    <span class="${NS}-range-val" id="${NS}-ig-val"></span>
+  </div>
+  <div class="${NS}-ig-list" id="${NS}-ig-list"></div>
+  <div class="${NS}-mact">
+    <span class="${NS}-ig-sum" id="${NS}-ig-sum"></span>
+    <div style="flex:1"></div>
+    <button class="${NS}-btn ${NS}-btn-ghost" id="${NS}-ig-cancel">취소</button>
+    <button class="${NS}-btn ${NS}-btn-primary" id="${NS}-ig-go">묶기</button>
+  </div>
+</div>`;
+    document.body.appendChild(ov);
+    const aiCtrl = new AbortController();
+    const close = () => { aiCtrl.abort(); ov.remove(); };
+    const listEl = ov.querySelector(`#${NS}-ig-list`), sumEl = ov.querySelector(`#${NS}-ig-sum`), goBtn = ov.querySelector(`#${NS}-ig-go`);
+    const aiBtn = ov.querySelector(`#${NS}-ig-ai`);
+    const off = new Set();          // 뺀 묶음(양식 + 기준 주문) — 비율을 바꿔도 기억한다
+    const names = new Map();        // 고친 폴더 이름
+    const gid = (g) => `${g.q.id}|${g.existing ? 'f' : 'n'}|${g.existing ? g.name : igNorm(g.sample)}`;
+    let groups = [];
+    const sum = () => {
+      const on = groups.filter(g => !off.has(gid(g)));
+      const n = on.reduce((a, g) => a + g.items.length, 0);
+      sumEl.textContent = on.length ? `결과 ${n}개 · 폴더 ${on.length}개` : '';
+      goBtn.disabled = !on.length;
+      aiBtn.disabled = aiBtn.dataset.busy === '1' || !on.some(g => !g.existing);   // 이미 있는 폴더는 이름을 바꾸지 않는다
+    };
+    const draw = () => {
+      ov.querySelector(`#${NS}-ig-val`).textContent = _inputGroupPct >= 100 ? '완전히 같게' : `${_inputGroupPct}% 이상`;
+      groups = inputGroups(_inputGroupPct);
+      listEl.innerHTML = groups.length ? groups.map((g, i) => {
+        const id = gid(g), name = names.get(id) ?? g.name;
+        return `<div class="${NS}-ig-row" data-i="${i}">
+  <input type="checkbox" class="${NS}-ig-on" aria-label="이 묶음 넣기"${off.has(id) ? '' : ' checked'}>
+  <div class="${NS}-ig-main">
+    <div class="${NS}-ig-top">
+      ${g.existing
+        ? `<span class="${NS}-ig-fixed" title="이미 있는 폴더">${svg('folder')}<span>${esc(g.name)}</span></span>`
+        : `<input type="text" class="${NS}-set-input ${NS}-ig-name" maxlength="60" value="${esc(name)}" aria-label="폴더 이름">`}
+      <span class="${NS}-ig-meta">${esc(g.q.label)} · ${g.items.length}개</span>
+    </div>
+    <div class="${NS}-ig-sample">${esc(String(g.sample).replace(/\s+/g, ' ').trim())}</div>
+  </div>
+</div>`;
+      }).join('') : `<div class="${NS}-empty">묶을 결과 없음. 같은 정도를 낮추면 더 찾습니다.</div>`;
+      sum();
+    };
+    ov.querySelector(`#${NS}-ig-pct`).addEventListener('input', (e) => { _inputGroupPct = Number(e.target.value) || 100; draw(); });
+    listEl.addEventListener('change', (e) => {
+      const row = e.target.closest(`.${NS}-ig-row`); if (!row) return;
+      const g = groups[Number(row.dataset.i)]; if (!g) return;
+      if (e.target.classList.contains(`${NS}-ig-on`)) { if (e.target.checked) off.delete(gid(g)); else off.add(gid(g)); sum(); }
+    });
+    listEl.addEventListener('input', (e) => {
+      if (!e.target.classList.contains(`${NS}-ig-name`)) return;
+      const g = groups[Number(e.target.closest(`.${NS}-ig-row`)?.dataset.i)];
+      if (g) names.set(gid(g), e.target.value);
+    });
+    aiBtn.addEventListener('click', async () => {
+      const targets = groups.filter(g => !g.existing && !off.has(gid(g)));
+      if (!targets.length || aiBtn.dataset.busy === '1') return;
+      const chatId = chatCache?.chatId || targets[0].items[0]?.chatId;
+      if (!chatId) { toast('채팅을 먼저 열어주세요.', 'warning'); return; }
+      const label = aiBtn.innerHTML;
+      aiBtn.dataset.busy = '1'; aiBtn.disabled = true;
+      aiBtn.innerHTML = `<span class="${NS}-spin"></span> 짓는 중`;
+      try {
+        const got = await requestFolderNames(chatId, targets.map(g => g.sample), aiCtrl.signal);
+        if (!ov.isConnected) return;
+        let n = 0;
+        targets.forEach((g, i) => { if (got[i]) { names.set(gid(g), got[i]); n += 1; } });
+        if (n) draw();
+        if (n < targets.length) toast(n ? `${targets.length - n}개는 이름을 받지 못해 그대로 뒀습니다.` : '이름을 받지 못했습니다. 제목 짓기 연결을 확인하세요.', n ? 'info' : 'error');
+      } catch (e) {
+        if (e?.name !== 'AbortError') toast(`이름 짓기 실패: ${e?.message || e}`, 'error');
+      } finally {
+        delete aiBtn.dataset.busy;
+        if (ov.isConnected) { aiBtn.innerHTML = label; sum(); }
+      }
+    });
+    ov.querySelector(`#${NS}-ig-cancel`).addEventListener('click', close);
+    goBtn.addEventListener('click', () => {
+      const picked = groups.filter(g => !off.has(gid(g))).map(g => ({ ...g, name: g.existing ? g.name : (names.get(gid(g)) ?? g.name) }));
+      if (picked.some(g => !String(g.name).trim())) { toast('폴더 이름이 빈 묶음이 있습니다.', 'warning'); return; }
+      const done = applyInputGroups(picked);
+      close();
+      if (!done.moved.length) { toast('묶을 결과가 없습니다.', 'info'); return; }
+      saveSt();
+      if (panelOpen) renderBody();
+      const folders = new Set(done.moved.map(m => `${m.chatId}/${m.qid}/${m.fid}`)).size;
+      toast(`결과 ${done.moved.length}개를 폴더 ${folders}개에 넣었습니다.`, 'success', { label: '되돌리기', run: () => {
+        undoInputGroups(done); saveSt(); if (panelOpen) renderBody(); toast('되돌렸습니다.', 'success');
+      } });
+    });
+    draw();
+  }
+
   const fpSec = (label, inner) => `<div class="${NS}-fp-sec"><div class="${NS}-fp-lb">${label}</div>${inner}</div>`;
   function archiveFilterPopHtml() {
     let entries = archiveEntries();
@@ -11325,7 +12110,6 @@ ${list.length > shown.length ? `<button type="button" class="${NS}-btn ${NS}-btn
       if (archiveChats.size) entries = entries.filter(e => archiveChats.has(e.chatId));
     }
     const count = id => entries.filter(e => e.q.id === id).length;
-    const favN = entries.filter(e => e.fav).length;
     const chip = (key, label, n, extraCls = '') => `<button type="button" class="${NS}-st-chip ${extraCls} ${NS}-j-arform"
       data-key="${esc(key)}" aria-pressed="${archiveForm === key}">${esc(label)}${n != null ? ` <span class="${NS}-ar-n">${n}</span>` : ''}</button>`;
     const seeds = SEED_FORMS.map(s => findLib(s.id)).filter(Boolean);
@@ -11334,7 +12118,6 @@ ${list.length > shown.length ? `<button type="button" class="${NS}-btn ${NS}-btn
   ${chip('all', '전체', entries.length)}
   ${seeds.filter(q => count(q.id) || archiveForm === q.id).map(q => chip(q.id, q.label, count(q.id), `${NS}-chip-${archiveModeClass(q)}`)).join('')}
   ${presets.map(q => chip(q.id, isDeletedForm(q.id) ? `${q.label} (지운 양식)` : q.label, count(q.id))).join('')}
-  ${favN ? chip('fav', '★ 즐겨찾기', favN) : ''}
 </div>`);
     // 내 태그
     const tagCount = new Map();
@@ -11346,49 +12129,24 @@ ${list.length > shown.length ? `<button type="button" class="${NS}-btn ${NS}-btn
   ${tags.map(([t, n]) => `<button type="button" class="${NS}-st-chip ${NS}-utag-chip ${NS}-j-artag" data-tag="${esc(t)}"
     aria-pressed="${archiveTag === t}">#${esc(t)} <span class="${NS}-ar-n">${n}</span></button>`).join('')}
 </div>`);
-    // 폴더 칩 — 폴더는 양식·채팅마다 따로라, 양식 하나를 고르지 않았거나 전체 보기면 이름으로 묶는다
-    const q = archiveForm !== 'all' && archiveForm !== 'fav' ? findLib(archiveForm) : null;
-    const fchip = (fid, label) => `<button type="button" class="${NS}-st-chip ${NS}-j-arfolder" data-fid="${esc(fid || '')}"
-      aria-pressed="${(archiveFolder || '') === (fid || '')}">${label}</button>`;
-    if (!q) {
-      const names = [...new Set(entries.filter(e => e.folder).map(e => e.folder.name))].sort((a, b) => a.localeCompare(b, 'ko'));
-      if (names.length) html += fpSec('폴더', `<div class="${NS}-ar-filters ${NS}-ar-folders" role="group" aria-label="폴더">
-  ${fchip('', '모든 폴더')}${names.map(n => fchip('n:' + n, `${svg('folder')}${esc(n)}`)).join('')}${fchip('__none', '폴더 밖')}
-</div>`);
-    } else {
-      if (archiveIsAll()) {
-        const names = [...new Set(entries.filter(e => e.q.id === q.id && e.folder).map(e => e.folder.name))].sort((a, b) => a.localeCompare(b, 'ko'));
-        if (names.length) html += fpSec(`폴더 — ${esc(q.label)}`, `<div class="${NS}-ar-filters ${NS}-ar-folders" role="group" aria-label="폴더">
-  ${fchip('', '모든 폴더')}${names.map(n => fchip('n:' + n, `${svg('folder')}${esc(n)}`)).join('')}${fchip('__none', '폴더 밖')}
-</div>`);
-      } else {
-        const fs = resultFolderState(chatCache.chatId, q.id);
-        if (fs.folders.length) {
-          const active = archiveFolder && !archiveFolder.startsWith('n:') && archiveFolder !== '__none' ? fs.folders.find(f => f.id === archiveFolder) : null;
-          html += fpSec(`폴더 — ${esc(q.label)}`, `<div class="${NS}-ar-filters ${NS}-ar-folders" role="group" aria-label="폴더">
-  ${fchip('', '모든 폴더')}
-  ${fs.folders.map(f => fchip(f.id, `${svg('folder')}${esc(f.name)}`)).join('')}
-  ${fchip('__none', '폴더 밖')}
-  ${active ? `<button type="button" class="${NS}-ar-icon ${NS}-j-resultfoldermenu" data-id="${q.id}" data-fid="${esc(active.id)}"
-     aria-label="폴더 관리" title="폴더 관리">${svg('more')}</button>` : ''}
-</div>`);
-        }
-      }
-    }
-    if (archiveFilterCount()) html += `<div class="${NS}-fp-foot"><button type="button" class="${NS}-btn ${NS}-btn-ghost ${NS}-btn-sm ${NS}-j-arfilterclear">모두 풀기</button></div>`;
+    html += `<div class="${NS}-fp-foot">
+  <button type="button" class="${NS}-btn ${NS}-btn-ghost ${NS}-btn-sm ${NS}-j-arinputgroup" title="1편에 넣은 주문이 같은 결과끼리 폴더에 넣기">${svg('folder')} 주문으로 묶기</button>
+  <div style="flex:1"></div>
+  ${archiveFilterCount() ? `<button type="button" class="${NS}-btn ${NS}-btn-ghost ${NS}-btn-sm ${NS}-j-arfilterclear">모두 풀기</button>` : ''}
+</div>`;
     return html;
   }
   // 켜 둔 거르기 수 — 거르기 단추에 보인다(목록이 왜 줄었는지 알게)
   function archiveFilterCount() {
-    return (archiveIsAll() && archiveChats.size ? 1 : 0) + (archiveForm !== 'all' ? 1 : 0) + (archiveTag ? 1 : 0) + (archiveFolder ? 1 : 0);
+    return (archiveIsAll() && archiveChats.size ? 1 : 0) + (archiveForm !== 'all' ? 1 : 0) + (archiveTag ? 1 : 0);   // 폴더는 거르기가 아니라 들어가는 곳
   }
   function archiveFilterBtnHtml() {
     const n = archiveFilterCount();
     const on = [archiveIsAll() && archiveChats.size ? `채팅방 ${archiveChats.size}개` : '',
-      archiveForm === 'fav' ? '즐겨찾기' : archiveForm !== 'all' ? (findLib(archiveForm)?.label || '양식') : '',
-      archiveTag ? `#${archiveTag}` : '', archiveFolder ? '폴더' : ''].filter(Boolean).join(' · ');
+      archiveForm !== 'all' ? (findLib(archiveForm)?.label || '양식') : '',
+      archiveTag ? `#${archiveTag}` : ''].filter(Boolean).join(' · ');
     return `<button type="button" class="${NS}-btn ${NS}-btn-ghost ${NS}-btn-sm ${NS}-j-arfilter" aria-haspopup="dialog"
-      aria-expanded="${_filterOpen}" aria-pressed="${!!n}" title="${on ? `거르는 중: ${esc(on)}` : '채팅방 · 양식 · 태그 · 폴더로 거르기'}">${svg('sliders')} 거르기${n ? ` <span class="${NS}-ar-n">${n}</span>` : ''}</button>`;
+      aria-expanded="${_filterOpen}" aria-pressed="${!!n}" title="${on ? `거르는 중: ${esc(on)}` : '채팅방 · 양식 · 태그로 거르기'}">${svg('sliders')} 거르기${n ? ` <span class="${NS}-ar-n">${n}</span>` : ''}</button>`;
   }
 
   function archiveSelBarHtml() {
@@ -11397,20 +12155,38 @@ ${list.length > shown.length ? `<button type="button" class="${NS}-btn ${NS}-btn
     // 합치기 — 1개 이상(하나면 그것을 참고해 다시 쓰기), 모두 같은 채팅일 때만
     const selChats = new Set([...archiveSelected].map(k => k.split('::')[0]));
     const mergeWhy = n < 1 ? '1개 이상 고르세요' : selChats.size > 1 ? '같은 채팅의 결과만 합칠 수 있습니다' : '';
+    const lab = (t) => `<span class="${NS}-ar-sellabel">${t}</span>`;
+    const off = n ? '' : ' disabled';
+    // 자주 쓰는 넷만 줄에, 나머지는 ⋯ — 한 줄을 넘지 않게
     return `<div class="${NS}-ar-selbar" role="toolbar" aria-label="선택한 결과">
-  <span>${n}개 선택</span>
-  <button type="button" class="${NS}-btn ${NS}-btn-ghost ${NS}-btn-sm ${NS}-j-arselall">전체 선택</button>
-  <div style="flex:1"></div>
-  ${archiveIsAll() && chatCache?.chatId ? `<button type="button" class="${NS}-btn ${NS}-btn-ghost ${NS}-btn-sm ${NS}-j-artochat"${n ? '' : ' disabled'} title="고른 결과를 지금 열린 채팅으로 옮깁니다">${svg('chat')} 이 채팅으로 옮기기</button>` : ''}
-  <button type="button" class="${NS}-btn ${NS}-btn-ghost ${NS}-btn-sm ${NS}-j-armerge"${mergeWhy ? ' disabled' : ''} title="${mergeWhy || '고른 결과를 하나로 다시 쓰기'}">${svg('merge')} 합치기</button>
-  <button type="button" class="${NS}-btn ${NS}-btn-ghost ${NS}-btn-sm ${NS}-j-arbulkfolder"${n ? '' : ' disabled'} title="고른 결과를 폴더에 넣기 — 양식마다 같은 이름 폴더로">${svg('folder')} 폴더</button>
-  <button type="button" class="${NS}-btn ${NS}-btn-ghost ${NS}-btn-sm ${NS}-j-arbulkfav"${n ? '' : ' disabled'} title="즐겨찾기 켜기 · 끄기">${svg('starOff')} 즐겨찾기</button>
-  <button type="button" class="${NS}-btn ${NS}-btn-ghost ${NS}-btn-sm ${NS}-j-arbulktag"${n ? '' : ' disabled'} title="내 태그 붙이기 · 떼기">${svg('tag')} 태그</button>
-  <button type="button" class="${NS}-btn ${NS}-btn-ghost ${NS}-btn-sm ${NS}-j-arbulktitleline"${n ? '' : ' disabled'} title="본문 첫 줄의 [제목] … 을 떼어 그 편의 제목으로">${svg('edit')} 제목 떼기</button>
-  <button type="button" class="${NS}-btn ${NS}-btn-ghost ${NS}-btn-sm ${NS}-j-arbulkmove"${n ? '' : ' disabled'} title="고른 결과를 다른 양식으로 옮기기">${svg('branch')} 양식 바꾸기</button>
-  <button type="button" class="${NS}-btn ${NS}-btn-ghost ${NS}-btn-sm ${NS}-ar-seldel ${NS}-j-arbulkdel"${n ? '' : ' disabled'} title="고른 결과 지우기 (Delete)">${svg('trash')} 삭제</button>
+  <b class="${NS}-ar-seln">${n}개</b>
+  <button type="button" class="${NS}-btn ${NS}-btn-ghost ${NS}-btn-sm ${NS}-j-arselall" aria-label="전체 선택">전체${lab(' 선택')}</button>
+  <div class="${NS}-ar-selgap"></div>
+  <button type="button" class="${NS}-btn ${NS}-btn-ghost ${NS}-btn-sm ${NS}-j-arbulkfolder"${off} title="폴더에 넣기" aria-label="폴더에 넣기">${svg('folder')}${lab('폴더')}</button>
+  <button type="button" class="${NS}-btn ${NS}-btn-ghost ${NS}-btn-sm ${NS}-j-arbulkfav"${off} title="즐겨찾기 켜기 · 끄기" aria-label="즐겨찾기">${svg('starOff')}${lab('즐겨찾기')}</button>
+  <button type="button" class="${NS}-btn ${NS}-btn-ghost ${NS}-btn-sm ${NS}-j-arbulktag"${off} title="내 태그 붙이기 · 떼기" aria-label="태그">${svg('tag')}${lab('태그')}</button>
+  <button type="button" class="${NS}-btn ${NS}-btn-ghost ${NS}-btn-sm ${NS}-ar-seldel ${NS}-j-arbulkdel"${off} title="삭제 (Delete)" aria-label="삭제">${svg('trash')}${lab('삭제')}</button>
+  <button type="button" class="${NS}-btn ${NS}-btn-ghost ${NS}-btn-sm ${NS}-j-arselmore"${off} aria-haspopup="menu" title="더보기" aria-label="더보기">${svg('more')}</button>
   <button type="button" class="${NS}-btn ${NS}-btn-primary ${NS}-btn-sm ${NS}-j-arseldone" title="선택 끝내기 (Esc)">완료</button>
 </div>`;
+  }
+  // 선택 줄 ⋯ — 가끔 쓰는 것
+  function archiveSelMoreItems(anchor) {
+    const selChats = new Set([...archiveSelected].map(k => k.split('::')[0]));
+    const items = [
+      { icon: svg('merge'), label: '합치기', title: '고른 결과를 하나로 다시 쓰기',
+        onClick: () => { if (selChats.size > 1) toast('같은 채팅의 결과만 합칠 수 있습니다.', 'error'); else openArchiveMerge(); } },
+      { icon: svg('branch'), label: '양식 바꾸기…', onClick: () => openMenu(anchor, moveTargetItems(null, target => archiveBulkMove(target))) },
+      { icon: svg('edit'), label: '제목 떼기', title: '본문 첫 줄의 [제목] … 을 떼어 그 편의 제목으로', onClick: () => archiveBulkTitleLines() },
+    ];
+    if (archiveIsAll() && chatCache?.chatId) items.push({ icon: svg('chat'), label: '이 채팅으로 옮기기', onClick: archiveAskMoveToChat });
+    return items;
+  }
+  function archiveAskMoveToChat() {
+    if (!archiveSelected.size || !chatCache?.chatId) return;
+    const ask = `고른 ${archiveSelected.size}개를 지금 채팅 「${chatCache.chatName || ''}」 으로 옮길까요?`
+      + String.fromCharCode(10) + '원래 채팅의 분기 지점 기록은 새 채팅에 맞지 않아 지웁니다(대화 스냅샷은 남습니다).';
+    if (confirm(ask)) archiveMoveToCurrentChat();
   }
 
   /* 거르기 창 — 보관함 안(같은 클릭 처리)에 떠 있는 작은 창. 칩을 누르면 바로 거르고, 다시 그린 목록 위에 그대로 다시 뜬다.
@@ -11508,7 +12284,7 @@ ${list.length > shown.length ? `<button type="button" class="${NS}-btn ${NS}-btn
     const scroll = bd.scrollTop;
     if (archiveIsAll()) ensureArchiveLive();
     // 없어진 양식을 가리키던 필터는 풀어 둔다
-    if (archiveForm !== 'all' && archiveForm !== 'fav' && !findLib(archiveForm)) { archiveForm = 'all'; archiveFolder = null; }
+    if (archiveForm !== 'all' && !findLib(archiveForm)) { archiveForm = 'all'; archiveFolder = null; }
     const canChat = !!chatCache?.chatId;
     bd.innerHTML = `<div class="${NS}-archive">
   <div class="${NS}-ar-head">
@@ -11516,8 +12292,15 @@ ${list.length > shown.length ? `<button type="button" class="${NS}-btn ${NS}-btn
       <button type="button" class="${NS}-j-arscope" data-scope="chat" aria-pressed="${!archiveIsAll()}"${canChat ? '' : ' disabled'}>이 채팅</button>
       <button type="button" class="${NS}-j-arscope" data-scope="all" aria-pressed="${archiveIsAll()}">전체</button>
     </div>
-    <input type="search" class="${NS}-search ${NS}-ar-search" placeholder="검색" value="${esc(archiveQuery)}" aria-label="결과 검색">
+    <div class="${NS}-ar-searchbox">
+      <select class="${NS}-mini-select ${NS}-ar-searchin" aria-label="검색할 곳">${[['all', '전체'], ['title', '제목'], ['input', '주문'], ['content', '내용']]
+        .map(([v, l]) => `<option value="${v}"${archiveQueryIn === v ? ' selected' : ''}>${l}</option>`).join('')}</select>
+      <input type="search" class="${NS}-search ${NS}-ar-search" placeholder="검색" value="${esc(archiveQuery)}" aria-label="결과 검색">
+    </div>
     ${archiveFilterBtnHtml()}
+    ${(() => { const n = archiveFolderGroups().length; const inF = !!archiveFolder && archiveFolder !== '__none';
+      return n || inF ? `<button type="button" class="${NS}-btn ${NS}-btn-ghost ${NS}-btn-sm ${NS}-j-arfolders" aria-haspopup="dialog" aria-pressed="${inF}" title="폴더" aria-label="폴더 ${n}개">${svg('folder')}<span class="${NS}-ar-n">${n}</span></button>` : ''; })()}
+    ${archiveFav || archiveEntries().some(e => e.fav) ? `<button type="button" class="${NS}-btn ${NS}-btn-ghost ${NS}-btn-sm ${NS}-j-arfavonly" aria-pressed="${archiveFav}" title="즐겨찾기만 보기" aria-label="즐겨찾기만 보기">${svg(archiveFav ? 'starOn' : 'starOff')}</button>` : ''}
     <div class="${NS}-ar-scope ${NS}-ar-view" role="group" aria-label="보기 방식">
       <button type="button" class="${NS}-j-arview" data-view="card" aria-pressed="${!archiveListView()}" title="카드형" aria-label="카드형">${svg('viewCard')}</button>
       <button type="button" class="${NS}-j-arview" data-view="list" aria-pressed="${archiveListView()}" title="목록형 — 제목만" aria-label="목록형">${svg('viewList')}</button>
@@ -11525,8 +12308,8 @@ ${list.length > shown.length ? `<button type="button" class="${NS}-btn ${NS}-btn
     <button type="button" class="${NS}-btn ${NS}-btn-ghost ${NS}-btn-sm ${NS}-j-arselect" aria-pressed="${archiveSelectMode}">${svg('checkboxOn')} 선택</button>
     ${(() => { const n = trashEntriesInScope().length; return `<button type="button" class="${NS}-btn ${NS}-btn-ghost ${NS}-btn-sm ${NS}-j-artrash" title="휴지통 — 지운 결과를 ${TRASH_DAYS}일 동안 보관">${svg('trash')}${n ? ` <span class="${NS}-ar-n">${n}</span>` : ''}</button>`; })()}
   </div>
-  <div class="${NS}-ar-body" id="${NS}-ar-body">${archiveGridHtml()}</div>
   ${archiveSelBarHtml()}
+  <div class="${NS}-ar-body" id="${NS}-ar-body">${archiveGridHtml()}</div>
 </div>`;
     bd.scrollTop = scroll;
     if (_filterOpen) mountFilterPop(bd);
@@ -12041,7 +12824,7 @@ ${list.length > shown.length ? `<button type="button" class="${NS}-btn ${NS}-btn
         { sep: true },
         { icon: svg('branch'), label: '양식 바꾸기', onClick: sub(() => moveTargetItems(null, target => archiveBulkMove(target))) },
         archiveIsAll() && chatCache?.chatId && picked.some(p => p.chatId !== chatCache.chatId)
-          && { icon: svg('chat'), label: '이 채팅으로 옮기기', onClick: () => bd.querySelector(`.${NS}-j-artochat`)?.click() },
+          && { icon: svg('chat'), label: '이 채팅으로 옮기기', onClick: archiveAskMoveToChat },
         sameChat && { icon: svg('merge'), label: one ? '참고해 다시 쓰기' : '합치기', onClick: openArchiveMerge },
         { sep: true },
         { icon: svg('trash'), label: '삭제', danger: true, onClick: archiveBulkDelete },
@@ -12078,9 +12861,14 @@ ${list.length > shown.length ? `<button type="button" class="${NS}-btn ${NS}-btn
         if (_filterOpen) closeTagPop(); else { _filterOpen = true; mountFilterPop(bd); }
         return;
       }
+      if (t.closest(`.${NS}-j-arinputgroup`)) {
+        e.stopPropagation();
+        document.querySelectorAll(`.${NS}-filterpop`).forEach(el => el.remove());
+        openInputGroupModal(); return;
+      }
       if (t.closest(`.${NS}-j-arfilterclear`)) {
         e.stopPropagation();
-        archiveChats.clear(); archiveForm = 'all'; archiveFolder = null; archiveTag = null; archiveLimit = ARCHIVE_STEP;
+        archiveChats.clear(); archiveForm = 'all'; archiveTag = null; archiveLimit = ARCHIVE_STEP;   // ★ 만 보기 · 열어 둔 폴더는 여기서 풀지 않는다
         renderArchive(bd); return;
       }
       const tg = t.closest(`.${NS}-j-artag`);
@@ -12097,11 +12885,34 @@ ${list.length > shown.length ? `<button type="button" class="${NS}-btn ${NS}-btn
         archiveLimit = ARCHIVE_STEP;
         renderArchive(bd); return;
       }
+      if (t.closest(`.${NS}-j-arfolders`)) { e.stopPropagation(); openArchiveFolderPicker(bd); return; }
+      const cren = t.closest(`.${NS}-j-arcrename`);
+      if (cren) {
+        e.stopPropagation();
+        editArchiveFolderName(cren.closest(`.${NS}-ar-crumb-f`), () => renderArchive(bd));
+        return;
+      }
+      const fdel = t.closest(`.${NS}-j-arfdel`);
+      if (fdel) {
+        e.stopPropagation();
+        const name = fdel.dataset.name;
+        const count = archiveEntries().filter(x => x.folder?.name === name).length;
+        if (st.settings.confirmDelete && count > 0
+            && !confirm(`폴더 "${name}"을(를) 삭제할까요?\n안의 결과 ${count}개는 삭제되지 않고 폴더 밖으로 나옵니다.`)) return;
+        deleteArchiveFolders(name);
+        archiveFolder = null; archiveLimit = ARCHIVE_STEP;
+        renderArchive(bd); bd.scrollTop = 0;
+        toast('폴더를 삭제했습니다. 안의 결과는 폴더 밖에 있습니다.', 'success');
+        return;
+      }
       const fd = t.closest(`.${NS}-j-arfolder`);
       if (fd) {
         e.stopPropagation();
+        const tile = !!fd.closest(`.${NS}-ar-body`);
         archiveFolder = fd.dataset.fid || null; archiveLimit = ARCHIVE_STEP;
-        renderArchive(bd); return;
+        renderArchive(bd);
+        if (tile) bd.scrollTop = 0;
+        return;
       }
       const fav = t.closest(`.${NS}-j-arfav`);
       if (fav) {
@@ -12123,6 +12934,11 @@ ${list.length > shown.length ? `<button type="button" class="${NS}-btn ${NS}-btn
       if (t.closest(`.${NS}-j-arback`)) { e.stopPropagation(); closeArchiveReader(); return; }
       if (t.closest(`.${NS}-j-arrelink`)) { e.stopPropagation(); relinkArchiveOpen(); return; }
       if (archiveOpen) return;   // 결과를 보는 동안에는 격자용 처리를 건너뛴다 — 결과창 안의 버튼은 자기 핸들러가 받는다
+      if (t.closest(`.${NS}-j-arfavonly`)) {
+        e.stopPropagation();
+        archiveFav = !archiveFav; archiveLimit = ARCHIVE_STEP;
+        renderArchive(bd); return;
+      }
       const view = t.closest(`.${NS}-j-arview`);
       if (view) {
         e.stopPropagation();
@@ -12143,30 +12959,14 @@ ${list.length > shown.length ? `<button type="button" class="${NS}-btn ${NS}-btn
         if (all) keys.forEach(k => archiveSelected.delete(k)); else keys.forEach(k => archiveSelected.add(k));
         renderArchive(bd); return;
       }
-      if (t.closest(`.${NS}-j-artochat`)) {
-        e.stopPropagation();
-        if (!archiveSelected.size || !chatCache?.chatId) return;
-        const ask = `고른 ${archiveSelected.size}개를 지금 채팅 「${chatCache.chatName || ''}」 으로 옮길까요?`
-          + String.fromCharCode(10) + '원래 채팅의 분기 지점 기록은 새 채팅에 맞지 않아 지웁니다(대화 스냅샷은 남습니다).';
-        if (!confirm(ask)) return;
-        archiveMoveToCurrentChat();
-        return;
-      }
-      if (t.closest(`.${NS}-j-armerge`)) { e.stopPropagation(); openArchiveMerge(); return; }
+      const sm = t.closest(`.${NS}-j-arselmore`);
+      if (sm) { e.stopPropagation(); if (archiveSelected.size) openMenu(sm, archiveSelMoreItems(sm)); return; }
       const bf = t.closest(`.${NS}-j-arbulkfolder`);
       if (bf) { e.stopPropagation(); if (archiveSelected.size) openMenu(bf, archiveBulkFolderItems()); return; }
       if (t.closest(`.${NS}-j-arbulkfav`)) { e.stopPropagation(); if (archiveSelected.size) archiveBulkFav(); return; }
       const bt = t.closest(`.${NS}-j-arbulktag`);
       if (bt) { e.stopPropagation(); if (archiveSelected.size) openMenu(bt, archiveBulkTagItems()); return; }
       if (t.closest(`.${NS}-j-arbulkdel`)) { e.stopPropagation(); archiveBulkDelete(); return; }
-      if (t.closest(`.${NS}-j-arbulktitleline`)) { e.stopPropagation(); if (archiveSelected.size) archiveBulkTitleLines(); return; }
-      const bulk = t.closest(`.${NS}-j-arbulkmove`);
-      if (bulk) {
-        e.stopPropagation();
-        if (!archiveSelected.size) return;
-        openMenu(bulk, moveTargetItems(null, target => archiveBulkMove(target)));
-        return;
-      }
       if (t.closest(`.${NS}-j-artrash`)) { e.stopPropagation(); archiveTrash = true; archiveSelectMode = false; archiveSelected.clear(); bd.scrollTop = 0; renderArchive(bd); return; }
       if (t.closest(`.${NS}-j-trback`)) { e.stopPropagation(); archiveTrash = false; renderArchive(bd); return; }
       const trr = t.closest(`.${NS}-j-trrestore`);
@@ -12207,6 +13007,12 @@ ${list.length > shown.length ? `<button type="button" class="${NS}-btn ${NS}-btn
     // 검색은 목록만 다시 그린다 — 입력칸을 다시 만들면 입력 중 커서가 날아간다
     // 글자마다 모든 결과 본문을 훑지 않게 잠깐 모았다가 한 번에 — 한글 조합 중에도 매번 돌던 것을 줄인다
     let searchTimer = 0;
+    bd.addEventListener('change', (e) => {
+      const sel = e.target.closest?.(`.${NS}-ar-searchin`);
+      if (!sel) return;
+      archiveQueryIn = sel.value; archiveLimit = ARCHIVE_STEP;
+      if (archiveQuery.trim()) redrawGrid();
+    });
     bd.addEventListener('input', (e) => {
       const s = e.target.closest?.(`.${NS}-ar-search`);
       if (!s) return;
@@ -12424,7 +13230,7 @@ ${list.length > shown.length ? `<button type="button" class="${NS}-btn ${NS}-btn
   }
   function renderFresh(bd) {
     ensureArchiveLive();
-    const list = pickupNotifs().slice(0, FRESH_SHOW);
+    const list = pickupCards().slice(0, FRESH_SHOW);
     const running = runningGens();
     const unread = unreadNotifs();
     if (!list.length && !running.length) {
@@ -12446,7 +13252,7 @@ ${list.length > shown.length ? `<button type="button" class="${NS}-btn ${NS}-btn
   }
 
   async function openNotifResult(nf) {
-    nf.read = true; saveSt(); renderNotifDot();
+    markNotifGroupRead(nf); saveSt(); renderNotifDot();
     if (nf.kind === 'fail' || !nf.rid) { renderBody(); return; }
     const hit = findSegRoot(nf.qrId, nf.chatId, nf.rid);
     if (!hit) { toast('결과를 찾을 수 없습니다.', 'warning'); renderBody(); return; }
@@ -13057,6 +13863,39 @@ ${list.length > shown.length ? `<button type="button" class="${NS}-btn ${NS}-btn
     });
   }
 
+  /* 글자 입력 단계 — 한 줄을 받는다. 비우면 넘어갈 수 없고, 취소하면 null */
+  function askUserText(opts) {
+    const { step, qrLabel, stepNo, stepTotal } = opts;
+    return new Promise((resolve) => {
+      const ov = mkOverlay();
+      const stepBadge = (stepTotal && stepTotal > 1)
+        ? `<span class="${NS}-choice-step">${stepNo} / ${stepTotal}</span>` : '';
+      ov.innerHTML = `
+<div class="${NS}-modal ${NS}-choice-modal" style="width:460px">
+  <div class="${NS}-modal-title">${esc(qrLabel || '입력')}${stepBadge}</div>
+  <div class="${NS}-modal-sub">${esc(step.question || '')}</div>
+  <input type="text" class="${NS}-set-input" id="${NS}-utx-in" autocomplete="off">
+  <div class="${NS}-mact">
+    <button class="${NS}-btn ${NS}-btn-ghost" id="${NS}-utx-cancel">취소</button>
+    <button class="${NS}-btn ${NS}-btn-primary" id="${NS}-utx-ok" disabled>다음</button>
+  </div>
+</div>`;
+      document.body.appendChild(ov);
+      const inp = ov.querySelector(`#${NS}-utx-in`);
+      const ok = ov.querySelector(`#${NS}-utx-ok`);
+      const done = (v) => { ov.remove(); resolve(v); };
+      inp.addEventListener('input', () => { ok.disabled = !inp.value.trim(); });
+      inp.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter' && !e.isComposing && inp.value.trim()) { e.preventDefault(); done(inp.value.trim()); }
+        if (e.key === 'Escape') { e.preventDefault(); done(null); }
+      });
+      ov.addEventListener('click', e => { if (e.target === ov) done(null); });
+      ov.querySelector(`#${NS}-utx-cancel`).addEventListener('click', () => done(null));
+      ok.addEventListener('click', () => done(inp.value.trim()));
+      setTimeout(() => inp.focus(), 30);
+    });
+  }
+
   /* 선택 단계를 순서대로 물어본다.
      반환: 변수 객체 / null(사용자 취소) / {_aborted:true}(스크립트의 /abort 조건 충족) */
   async function runChoiceFlow(q, reuseVars) {
@@ -13073,6 +13912,13 @@ ${list.length > shown.length ? `<button type="button" class="${NS}-btn ${NS}-btn
     for (const step of steps) {
       if (!evalChoiceCondition(step.condition, vars, picks)) continue;
       if (step.type === 'abort') return { _aborted: true };
+      if (step.type === 'text') {
+        no++;
+        const typed = await askUserText({ step, qrLabel: q.label, stepNo: no, stepTotal: Math.max(totalGuess, no) });
+        if (typed === null) return null;
+        if (step.var) vars[step.var] = typed;
+        continue;
+      }
       if (!step.options?.length) continue;
       no++;
       const picked = await askUserChoice({ step, qrLabel: q.label, stepNo: no, stepTotal: Math.max(totalGuess, no) });
@@ -13177,11 +14023,6 @@ ${list.length > shown.length ? `<button type="button" class="${NS}-btn ${NS}-btn
     /* 설정: 생성 전에 제목 먼저 묻기. 이어쓰기는 자기 창에서 이미 받아 오므로
        여기서 또 묻지 않는다 (titleOverride 로 넘어온다). */
     let plannedTitle = typeof titleOverride === 'string' ? titleOverride.trim() : '';
-    if (typeof titleOverride !== 'string' && !continueRid && st.settings.askTitleOnGen) {
-      const asked = await askResultTitle(q.label);
-      if (asked === null) { toast('생성 취소됨', 'info'); return; }
-      plannedTitle = asked.trim();
-    }
     /* 손으로 제목을 정했으면 AI 에게 또 시키지 않는다. 이어쓰기도 제외 — 같은
        타래의 다음 번호라 번호로 충분하고, 호출을 늘리지 않는 것이 이 기능의 요점이다. */
     const wantAiTitle = !plannedTitle && !continueRid && !!st.settings.aiTitleOnGen;
@@ -13307,6 +14148,7 @@ ${list.length > shown.length ? `<button type="button" class="${NS}-btn ${NS}-btn
         parentId: parentNode ? parentNode.id : null,
         chatName: ctx.chatName,
         title: plannedTitle || null,
+        ...(!continueRid && over?.file ? { file: over.file } : {}),
         instruction: (extraPrompt && extraPrompt.trim()) || null,
         inputText: (continueRid ? (userInput ?? inheritedInput) : userInput) || null,
         choiceVars: (choiceVars && Object.keys(choiceVars).length) ? choiceVars : null,
@@ -13415,6 +14257,7 @@ ${list.length > shown.length ? `<button type="button" class="${NS}-btn ${NS}-btn
         children: [], activeChild: 0,
         translation: null, translating: false, showTranslation: true,
       });
+      if (over?.file) fileNewRoot(chatId, qrId, list[0], over.file);
       saveSt();
       const restored = restoreOneShotQrOverrides(chatId, qrId);
       // 현재 보고 있는 채팅이 생성한 채팅과 같을 때만 DOM 갱신 (다른 방 결과 표시 방지)
@@ -13637,47 +14480,115 @@ ${list.length > shown.length ? `<button type="button" class="${NS}-btn ${NS}-btn
     return report;
   }
 
+  /* 찾아볼 채팅 — 이 기기 결과 · IndexedDB · 서버 목록 · 서버 생성 기록 · 알림에 한 번이라도 나온 채팅 전부.
+     유실은 '화면에 없는 것'이라 화면 목록(st.results)만 보면 통째로 빠진 채팅을 놓친다. */
+  async function lostScanChatIds() {
+    const ids = new Set();
+    for (const byChat of Object.values(st.results || {})) for (const id of Object.keys(byChat || {})) ids.add(id);
+    if (_idbOK && _idb) {
+      try {
+        const keys = await new Promise((resolve, reject) => {
+          const tx = _idb.transaction(IDB_STORE, 'readonly');
+          const r = tx.objectStore(IDB_STORE).getAllKeys();
+          r.onsuccess = () => resolve(r.result || []);
+          tx.onerror = () => reject(tx.error);
+        });
+        for (const k of keys) if (!String(k).startsWith('__')) ids.add(String(k));
+      } catch (e) { console.warn('[소르베] IndexedDB 채팅 목록 읽기 실패:', e.message); }
+    }
+    if (serverSyncEnabled() && _serverSyncReady) {
+      try {
+        const manifest = await GET('/sorbet/results');
+        for (const row of (manifest?.chats || [])) if (row?.chatId) ids.add(row.chatId);
+      } catch (e) { console.warn('[소르베] 서버 결과 목록 읽기 실패:', e.message); }
+    }
+    for (const d of trimRecentRuns(st.recentRuns)) if (d?.chatId) ids.add(d.chatId);
+    for (const nf of (Array.isArray(st.notifs) ? st.notifs : [])) if (nf?.chatId && nf.rid) ids.add(nf.chatId);
+    ids.delete('');
+    return [...ids];
+  }
+
   async function openResultRecovery() {
-    const chatId = chatCache?.chatId;
-    if (!chatId) { toast('채팅을 먼저 열어주세요.', 'warning'); return; }
     const ov = paneHost();
     ov.innerHTML = `
 <div class="${NS}-modal" style="max-width:560px">
   <div class="${NS}-modal-title">${svg('sweep')} 유실된 결과 찾기</div>
-  <div class="${NS}-modal-sub">${esc(chatCache?.chatName || '')} — 저장소에만 남아 있는 결과를 찾아 되살립니다. 지우는 것은 없습니다.</div>
-  <div id="${NS}-rc-body" style="margin-top:10px"><span class="${NS}-spin"></span> 확인 중…</div>
+  <div class="${NS}-modal-sub">모든 채팅에서 저장소에만 남아 있는 결과를 찾아 되살립니다. 지우는 것은 없습니다.</div>
+  <div id="${NS}-rc-body" style="margin-top:10px"><span class="${NS}-spin"></span> <span id="${NS}-rc-prog">채팅 목록 확인 중…</span></div>
   <div class="${NS}-mact">
     <div style="flex:1"></div>
     <button class="${NS}-btn ${NS}-btn-primary" id="${NS}-rc-close">닫기</button>
   </div>
 </div>`;
     if (!ov.isConnected) document.body.appendChild(ov);
-    ov.querySelector(`#${NS}-rc-close`).addEventListener('click', () => ov.remove());
+    let closed = false;
+    ov.querySelector(`#${NS}-rc-close`).addEventListener('click', () => { closed = true; ov.remove(); });
 
-    let rep;
-    try { rep = await scanLostResults(chatId); }
+    const names = new Map();
+    try { for (const c of (await fetchChatList()) || []) names.set(c.id, c.name || ''); } catch {}
+    const chatName = id => names.get(id) || liveChatName(id) || (id === chatCache?.chatId ? chatCache?.chatName : '') || '이름 모를 채팅';
+
+    const tot = { chats: 0, memBefore: 0, memAfter: 0, added: 0, deduped: 0 };
+    const changed = [];        // 되살리거나 합친 채팅
+    const missing = [];        // 알림만 남은 결과 (채팅 이름을 붙여서)
+    const failed = [];
+    let ids;
+    try { ids = await lostScanChatIds(); }
     catch (e) {
       ov.querySelector(`#${NS}-rc-body`).innerHTML =
         `<div style="color:var(--${NS}-color-danger)">확인 실패: ${esc(e.message)}</div>`;
       return;
     }
-    const lostHtml = rep.missingNotifs.length ? `
+    const prog = ov.querySelector(`#${NS}-rc-prog`);
+    for (let i = 0; i < ids.length; i++) {
+      if (closed) break;   // 창을 닫으면 남은 채팅은 건너뛴다 — 이미 되살린 것은 저장돼 있다
+      if (prog) prog.textContent = `채팅 ${i + 1} / ${ids.length} 확인 중…`;
+      try {
+        const rep = await scanLostResults(ids[i]);
+        tot.chats += 1;
+        tot.memBefore += rep.memBefore; tot.memAfter += rep.memAfter;
+        tot.added += rep.added; tot.deduped += rep.deduped;
+        if (rep.added || rep.deduped) changed.push({ id: ids[i], rep });
+        for (const nf of rep.missingNotifs) missing.push({ nf, chat: chatName(ids[i]) });
+      } catch (e) {
+        console.warn('[소르베] 유실 결과 찾기 실패:', ids[i], e.message);
+        failed.push(ids[i]);
+      }
+    }
+    if (closed) {
+      if (tot.added) toast(`결과 ${tot.added}개를 되살렸습니다.`, 'success');
+      if ((tot.added || tot.deduped) && panelOpen) renderBody();
+      return;
+    }
+    missing.sort((x, y) => String(y.nf.ts || '').localeCompare(String(x.nf.ts || '')));
+
+    const changedHtml = changed.length ? `
+      <div class="${NS}-bulk-list" style="max-height:160px;margin-top:8px">
+        ${changed.map(({ id, rep }) => `
+        <div class="${NS}-feed-hd" style="border:0;padding:3px 2px;margin:0">
+          <span class="${NS}-feed-title">${esc(chatName(id))}</span>
+          <span style="flex:1"></span>
+          <span class="${NS}-feed-ts">${rep.added ? `되살림 ${rep.added}개` : ''}${rep.added && rep.deduped ? ' · ' : ''}${rep.deduped ? `합침 ${rep.deduped}개` : ''}</span>
+        </div>`).join('')}
+      </div>` : '';
+
+    const lostHtml = missing.length ? `
       <div class="${NS}-ctx-note" style="margin-top:10px">
-        아래 ${rep.missingNotifs.length}개는 <b>알림에는 남아 있는데 결과가 어디에도 없는</b> 항목입니다.
+        아래 ${missing.length}개는 <b>알림에는 남아 있는데 결과가 어디에도 없는</b> 항목입니다.
         원문이 없어 되살릴 수 없습니다.
         <br><b>대부분은 직접 지운 결과입니다.</b> 결과를 지워도 알림은 기록으로 남는데,
         이번 판 이전에 지운 것에는 "지움" 표시가 없어 여기 섞여 보입니다.
         기억에 없는 항목만 진짜 유실입니다.
       </div>
       <div class="${NS}-bulk-list" style="max-height:200px">
-        ${rep.missingNotifs.slice(0, 30).map(nf => `
+        ${missing.slice(0, 30).map(({ nf, chat }) => `
         <div class="${NS}-feed-hd" style="border:0;padding:3px 2px;margin:0">
           <span class="${NS}-feed-qr">${esc(nf.qrLabel || '양식')}</span>
-          <span class="${NS}-feed-title">${esc(NOTIF_LABEL[nf.kind]?.[0] || nf.kind)}</span>
+          <span class="${NS}-feed-title">${esc(chat)}</span>
           <span style="flex:1"></span>
           <span class="${NS}-feed-ts">${esc(fmtDate(nf.ts))}</span>
         </div>`).join('')}
-        ${rep.missingNotifs.length > 30 ? `<div class="${NS}-ctx-note" style="margin:4px 2px 0">…외 ${rep.missingNotifs.length - 30}개</div>` : ''}
+        ${missing.length > 30 ? `<div class="${NS}-ctx-note" style="margin:4px 2px 0">…외 ${missing.length - 30}개</div>` : ''}
       </div>
       <div style="margin-top:8px">
         <button class="${NS}-btn ${NS}-btn-ghost ${NS}-btn-sm" id="${NS}-rc-ack">이 목록 정리 (지운 것으로 표시)</button>
@@ -13686,25 +14597,26 @@ ${list.length > shown.length ? `<button type="button" class="${NS}-btn ${NS}-btn
     ov.querySelector(`#${NS}-rc-body`).innerHTML = `
       <div class="${NS}-archive-row" style="margin:0">
         <span class="${NS}-archive-stat">
-          화면의 결과 ${rep.memBefore}개 → <b>${rep.memAfter}개</b>
-          ${rep.added ? ` · 되살림 ${rep.added}개 (${esc(rep.sources.join(', '))})` : ' · 새로 찾은 것 없음'}
-          ${rep.deduped ? ` · 겹친 편 ${rep.deduped}개 합침` : ''}
+          채팅 ${tot.chats}개 · 결과 ${tot.memBefore}개 → <b>${tot.memAfter}개</b>
+          ${tot.added ? ` · 되살림 ${tot.added}개` : ' · 새로 찾은 것 없음'}
+          ${tot.deduped ? ` · 겹친 편 ${tot.deduped}개 합침` : ''}
         </span>
       </div>
-      ${rep.added || rep.deduped ? `<div class="${NS}-ctx-note" style="margin-top:8px">바뀐 결과를 저장했습니다. 목록을 새로 그렸습니다.</div>` : ''}
+      ${failed.length ? `<div style="color:var(--${NS}-color-danger);margin-top:6px">채팅 ${failed.length}개는 확인하지 못했습니다. 다시 찾기를 눌러 주세요.</div>` : ''}
+      ${changedHtml}
+      ${tot.added || tot.deduped ? `<div class="${NS}-ctx-note" style="margin-top:8px">바뀐 결과를 저장했습니다. 목록을 새로 그렸습니다.</div>` : ''}
       ${lostHtml}`;
 
     ov.querySelector(`#${NS}-rc-ack`)?.addEventListener('click', () => {
-      const ids = new Set(rep.missingNotifs.map(nf => nf.id));
-      for (const nf of (st.notifs || [])) if (ids.has(nf.id)) nf.gone = true;
+      const ack = new Set(missing.map(m => m.nf.id));
+      for (const nf of (st.notifs || [])) if (ack.has(nf.id)) nf.gone = true;
       saveSt();
-      rep.missingNotifs = [];
       ov.remove(); openResultRecovery();
     });
 
     // 겹친 편만 합쳤을 때도 목록은 바뀌었다 — 안내문대로 다시 그린다
-    if ((rep.added || rep.deduped) && panelOpen) renderBody();
-    if (rep.added) toast(`결과 ${rep.added}개를 되살렸습니다.`, 'success');
+    if ((tot.added || tot.deduped) && panelOpen) renderBody();
+    if (tot.added) toast(`결과 ${tot.added}개를 되살렸습니다.`, 'success');
   }
 
   /* 결과 복사 (현재 보고 있는 원문/번역 기준) */
@@ -13888,7 +14800,7 @@ ${list.length > shown.length ? `<button type="button" class="${NS}-btn ${NS}-btn
       if (Array.isArray(ovv)) { selected = new Set(ovv.length ? ovv : list.map(c=>c.id)); follow = false; }
       else { const eff = effectiveRefChars(chatId, qrId); selected = new Set(eff.length ? eff : list.map(c=>c.id)); follow = true; }
     } else {
-      const g = st.settings.refCharIds || [];
+      const g = chatRefDefault(chatId);
       selected = new Set(g.length ? g : list.map(c=>c.id));
     }
 
@@ -13933,16 +14845,16 @@ ${list.length > shown.length ? `<button type="button" class="${NS}-btn ${NS}-btn
   ${isPanel ? `
   <div class="${NS}-refc-follow" style="display:flex;align-items:center;gap:8px;margin:8px 0;cursor:pointer">
     <span class="${NS}-refc-fchk" style="display:inline-flex;color:${follow?'var(--primary,#7c3aed)':'var(--muted-foreground,#64748b)'}">${follow?svg('checkboxOn'):svg('checkboxOff')}</span>
-    <span>전역 설정 따름</span>
+    <span>채팅 기본 따름</span>
   </div>` : ''}
   <div class="${NS}-refc-toolbar" style="display:flex;align-items:center;gap:6px;margin:2px 0 6px">
     <input class="${NS}-set-input ${NS}-refc-search" id="${NS}-refc-q" placeholder="캐릭터 검색…" style="flex:1;margin:0">
-    <button class="${NS}-btn ${NS}-btn-ghost ${NS}-btn-sm ${NS}-j-refc-def" title="${isPanel?'전역 설정 따르기로 되돌림':'전체 캐릭터 참고로 되돌림'}">기본값</button>
+    <button class="${NS}-btn ${NS}-btn-ghost ${NS}-btn-sm ${NS}-j-refc-def" title="${isPanel?'채팅 기본 따르기로 되돌림':'전체 캐릭터 참고로 되돌림'}">기본값</button>
     <button class="${NS}-btn ${NS}-btn-ghost ${NS}-btn-sm ${NS}-j-refc-all">${allOn()?'전체 해제':'전체 선택'}</button>
   </div>
   <div class="${NS}-refc-list" id="${NS}-refc-list">${rowsHtml()}</div>
   ${isPanel ? `<label class="${NS}-toggle-row" style="margin-top:9px">
-    <span>생성 후 이 양식의 참고 캐릭터를 전역 기본값으로 되돌리기</span>
+    <span>생성 후 이 양식의 참고 캐릭터를 채팅 기본값으로 되돌리기</span>
     <input type="checkbox" id="${NS}-refc-resetafter" ${st.settings.resetRefCharAfterGen?'checked':''}>
     <span class="${NS}-toggle-track"><span class="${NS}-toggle-thumb"></span></span>
   </label>` : ''}
@@ -14018,12 +14930,12 @@ ${list.length > shown.length ? `<button type="button" class="${NS}-btn ${NS}-btn
     ov.querySelector(`#${NS}-refc-save`).addEventListener('click', () => {
       const resetAfter = ov.querySelector(`#${NS}-refc-resetafter`);
       if (isPanel && resetAfter) st.settings.resetRefCharAfterGen = resetAfter.checked;
-      if (isPanel && follow) { setPanelRefChars(chatId, qrId, null); saveSt(); ov.remove(); renderBody(); toast('전역 설정을 따릅니다.', 'info'); return; }
+      if (isPanel && follow) { setPanelRefChars(chatId, qrId, null); saveSt(); ov.remove(); renderBody(); toast('채팅 기본값을 따릅니다.', 'info'); return; }
       if (selected.size === 0) { warnEl.textContent = '최소 1명은 선택해야 합니다.'; return; }
       const ids = list.filter(c => selected.has(c.id)).map(c => c.id);
       const val = ids.length === list.length ? [] : ids;   // 전부 = [] (전체)로 단순화
       if (isPanel) setPanelRefChars(chatId, qrId, val);
-      else st.settings.refCharIds = val;
+      else if (chatId) pf(chatId).refDefault = val;
       saveSt(); ov.remove(); renderBody();
       toast('참고 캐릭터 저장됨', 'success');
     });
@@ -14532,7 +15444,6 @@ ${list.length > shown.length ? `<button type="button" class="${NS}-btn ${NS}-btn
   <div class="${NS}-cbar-body">
     <div class="${NS}-cbar-opts">${lenSel}${connSel}
       <button type="button" class="${NS}-btn ${NS}-btn-icon ${NS}-btn-sm ${NS}-j-cbarctx" title="이 채팅의 컨텍스트 · 토큰" aria-label="컨텍스트 · 토큰">${svg('sliders')}</button></div>
-    ${st.settings.askTitleOnGen ? `<input type="text" class="${NS}-set-input ${NS}-cbar-title" maxlength="80" placeholder="이 편의 제목 (비우면 생성 시각)">` : ''}
     <div class="${NS}-cbar-row">
       ${imageBarHtml(`cp:${tail.id}`, true)}
       <textarea class="${NS}-cbar-ta" rows="1" placeholder="어떻게 이어갈지 적으세요. 비우면 자연스럽게 이어 씁니다.">${esc(contDrafts.get(root.id) || '')}</textarea>
@@ -14582,7 +15493,7 @@ ${list.length > shown.length ? `<button type="button" class="${NS}-btn ${NS}-btn
       const tailId = bar.dataset.tail;
       if (_busySegIds.has(tailId)) { abortGeneration(qrId, chatId, null, tailId); return; }
       const v = ta.value.trim();
-      const wantedTitle = bar.querySelector(`.${NS}-cbar-title`)?.value.trim() || '';
+      const wantedTitle = '';
       if (v) {
         if (!Array.isArray(st.contHistory)) st.contHistory = [];
         st.contHistory = [v, ...st.contHistory.filter(x => x !== v)].slice(0, 8);
@@ -15888,38 +16799,6 @@ ${list.length > shown.length ? `<button type="button" class="${NS}-btn ${NS}-btn
    * ══════════════════════════════════════════════════════════ */
   /* 결과 제목 편집 — 접힌 상태에서도 어떤 결과인지 구분할 수 있게 한다.
    * 비워두면 "📅 생성 <시간>" 이 기본 제목으로 표시된다. */
-  /* 생성 전에 제목을 먼저 받는다. 비우고 넘기면 기존처럼 날짜가 제목이 된다.
-     취소(null)면 생성 자체를 중단한다 — 입력 모달과 같은 규칙. */
-  function askResultTitle(qrLabel, defaultValue = '') {
-    return new Promise((resolve) => {
-      const ov = mkOverlay();
-      ov.innerHTML = `
-<div class="${NS}-modal" style="max-width:460px">
-  <div class="${NS}-modal-title">${svg('tag')} 제목 정하기</div>
-  <div class="${NS}-modal-sub">비워두면 생성 시각이 제목이 됩니다.</div>
-  <input type="text" class="${NS}-set-input" id="${NS}-at-title" maxlength="80"
-         value="${esc(defaultValue)}" placeholder="예: 1화 — 첫 만남">
-  <div class="${NS}-mact">
-    <button class="${NS}-btn ${NS}-btn-ghost" id="${NS}-at-cancel">생성 취소</button>
-    <div style="flex:1"></div>
-    <button class="${NS}-btn ${NS}-btn-ghost" id="${NS}-at-skip">제목 없이</button>
-    <button class="${NS}-btn ${NS}-btn-primary" id="${NS}-at-go">이 제목으로</button>
-  </div>
-</div>`;
-      document.body.appendChild(ov);
-      const input = ov.querySelector(`#${NS}-at-title`);
-      setTimeout(() => { input.focus(); input.select(); }, 30);
-      const done = (v) => { ov.remove(); resolve(v); };
-      ov.querySelector(`#${NS}-at-cancel`).addEventListener('click', () => done(null));
-      ov.querySelector(`#${NS}-at-skip`).addEventListener('click', () => done(''));
-      ov.querySelector(`#${NS}-at-go`).addEventListener('click', () => done(input.value));
-      input.addEventListener('keydown', (e) => {
-        if (e.key === 'Enter') { e.preventDefault(); done(input.value); }
-        if (e.key === 'Escape') { e.preventDefault(); done(null); }
-      });
-    });
-  }
-
   /* ══════════════════════════════════════════════════════════
    * 제목 일괄 편집 — 이 채팅의 모든 결과 제목을 한 창에서 고친다.
    * 결과가 늘어나면 하나씩 여는 건 현실적으로 불가능해서, 목록에서
@@ -16128,8 +17007,34 @@ ${list.length > shown.length ? `<button type="button" class="${NS}-btn ${NS}-btn
     return (Array.isArray(st.notifs) ? st.notifs : []).filter(n => !n.cleared && !n.gone
       && (n.kind === 'fail' || (n.rid && findSegRoot(n.qrId, n.chatId, n.rid))));
   }
+  /* 픽업 카드 — 결과 하나(같은 1편에서 갈라진 묶음)에 카드 하나. 카드를 열면 묶음 전체가 열리니
+     알림마다 카드를 그리면 같은 창이 둘로 보였다(1편 완료 + 다음 편 완료, 또는 두 기기가 같은 생성을 각각 알림).
+     가장 새 알림이 카드가 되고, 묶인 알림 중 하나라도 안 읽었으면 안 읽음이다. 실패는 따로 둔다. */
+  const notifGroupKey = (n) => {
+    if (n.kind === 'fail' || !n.rid) return null;
+    const hit = findSegRoot(n.qrId, n.chatId, n.rid);
+    return hit ? `${n.qrId}|${n.chatId}|${hit.root.id}` : null;
+  };
+  function pickupCards() {
+    const seen = new Map();
+    const out = [];
+    for (const n of pickupNotifs()) {   // 새것부터
+      const key = notifGroupKey(n);
+      if (!key) { out.push(n); continue; }
+      const card = seen.get(key);
+      if (!card) { const c = { ...n, groupIds: [n.id] }; seen.set(key, c); out.push(c); continue; }
+      card.groupIds.push(n.id);
+      if (!n.read) card.read = false;
+    }
+    return out;
+  }
+  // 카드 하나를 열면 같은 묶음의 알림을 모두 읽음으로
+  function markNotifGroupRead(nf) {
+    const key = notifGroupKey(nf);
+    for (const n of (st.notifs || [])) if (n.id === nf.id || (key && notifGroupKey(n) === key)) n.read = true;
+  }
   function unreadNotifs() {
-    return pickupNotifs().filter(n => !n.read).length;
+    return pickupCards().filter(n => !n.read).length;
   }
 
   function renderNotifDot() {
@@ -17065,7 +17970,7 @@ ${list.length > shown.length ? `<button type="button" class="${NS}-btn ${NS}-btn
           const cond = s.condition?.var ? `${s.condition.var} = "${s.condition.value ?? ''}"일 때` : '';
           meta.textContent = s.type === 'abort'
             ? (cond || '조건 없음')
-            : [`선택지 ${(s.options||[]).length}개`, s.multi ? '여러 개' : '', cond].filter(Boolean).join(' · ');
+            : [s.type === 'text' ? '글자 입력' : `선택지 ${(s.options||[]).length}개`, s.multi ? '여러 개' : '', cond].filter(Boolean).join(' · ');
         };
         label();
         sum.append(nm, meta);
@@ -17084,14 +17989,16 @@ ${list.length > shown.length ? `<button type="button" class="${NS}-btn ${NS}-btn
           const qEl = el('input', `${NS}-set-input`, { value: s.question || '', placeholder: '예) 분위기' });
           qEl.addEventListener('input', () => { s.question = qEl.value; label(); onChange?.(); });
           const nameField = mkField('이름', qEl);
-          nameField.appendChild(hint('선택지를 고를 때 위에 뜨는 말이에요.'));
+          nameField.appendChild(hint(s.type === 'text' ? '입력 칸 위에 뜨는 말이에요.' : '선택지를 고를 때 위에 뜨는 말이에요.'));
           body.appendChild(nameField);
 
           const vEl = el('input', `${NS}-set-input`, { value: s.var || '', placeholder: '예) mood' });
           vEl.addEventListener('input', () => { s.var = vEl.value.trim() || null; label(); onChange?.(); });
           const varField = mkField('변수명', vEl);
-          varField.appendChild(hint('고른 값이 지시문의 {{getvar::변수명}} 자리에 들어가요.'));
+          varField.appendChild(hint(`${s.type === 'text' ? '적은' : '고른'} 값이 지시문의 {{getvar::변수명}} 자리에 들어가요.`));
           body.appendChild(varField);
+        }
+        if (s.type !== 'abort' && s.type !== 'text') {
 
           /* 선택지 — 기본은 칸마다 하나(칸 안에서 줄바꿈 가능, 처음엔 두 칸). "한 번에 쓰기"를 켜면 예전처럼 한 줄에 하나.
              빈 칸은 저장하지 않는다. 줄바꿈이 든 선택지가 있으면 한 줄에 하나로는 못 나타내니 바꾸지 않는다 */
@@ -17154,7 +18061,7 @@ ${list.length > shown.length ? `<button type="button" class="${NS}-btn ${NS}-btn
 
         /* 실행 조건 — 앞 단계 하나와 그 단계의 선택지 하나를 드롭다운으로 고른다.
            앞에 고를 단계가 없으면(첫 단계) 조건 칸을 띄우지 않는다 */
-        const prevSteps = () => steps.slice(0, idx).filter(t => t.type !== 'abort' && t.var);
+        const prevSteps = () => steps.slice(0, idx).filter(t => t.type !== 'abort' && t.type !== 'text' && t.var);
         const opt = (value, text, on) => { const o = el('option', '', { value, textContent: text }); o.selected = !!on; return o; };
         const row = el('div', `${NS}-batch-row`);
         const cv = el('select', `${NS}-set-input`);
@@ -17164,7 +18071,7 @@ ${list.length > shown.length ? `<button type="button" class="${NS}-btn ${NS}-btn
           const list = prevSteps();
           cv.replaceChildren(opt('', s.type === 'abort' ? '단계 고르기' : '항상 물어요', !cur));
           list.forEach(t => cv.appendChild(opt(t.var, (t.question || '').trim() || t.var, t.var === cur)));
-          steps.slice(0, idx).filter(t => t.type !== 'abort' && !t.var).forEach(t => {
+          steps.slice(0, idx).filter(t => t.type !== 'abort' && t.type !== 'text' && !t.var).forEach(t => {
             const o = opt('', `${(t.question || '').trim() || '이름 없는 단계'} (변수명을 먼저 정하세요)`, false);
             o.disabled = true; cv.appendChild(o);
           });
@@ -17184,7 +18091,7 @@ ${list.length > shown.length ? `<button type="button" class="${NS}-btn ${NS}-btn
         };
         const syncCond = () => {
           const v = cv.value;
-          s.condition = v ? { var: v, value: cval.value, rule: s.condition?.rule || 'eq' } : null;
+          s.condition = v ? { var: v, value: cval.value, rule: s.condition?.rule || 'eq', ...(s.condition?.and ? { and: s.condition.and } : {}) } : null;
           label(); onChange?.();
         };
         fillVars(); fillVals();
@@ -17193,7 +18100,7 @@ ${list.length > shown.length ? `<button type="button" class="${NS}-btn ${NS}-btn
         cv.addEventListener('change', () => { fillVals(); syncCond(); });
         cval.addEventListener('change', syncCond);
         row.append(cv, cval);
-        const hasPrev = steps.slice(0, idx).some(t => t.type !== 'abort') || !!s.condition?.var;
+        const hasPrev = steps.slice(0, idx).some(t => t.type !== 'abort' && t.type !== 'text') || !!s.condition?.var;
         if (s.type === 'abort') {
           const condField = mkField('실행 조건', hasPrev ? row : hint('앞에 선택 단계가 있어야 중단 조건을 걸 수 있어요.'));
           if (hasPrev) condField.appendChild(hint('앞 단계에서 이 값을 고르면 여기서 멈춰요.'));
@@ -17359,6 +18266,7 @@ ${list.length > shown.length ? `<button type="button" class="${NS}-btn ${NS}-btn
     <div id="${NS}-ed-choices" style="display:flex;flex-direction:column;gap:6px"></div>
     <div class="${NS}-batch-row" style="margin-top:8px">
       <button class="${NS}-btn ${NS}-btn-ghost ${NS}-btn-sm" id="${NS}-ed-addchoice">＋ 선택 단계</button>
+      <button class="${NS}-btn ${NS}-btn-ghost ${NS}-btn-sm" id="${NS}-ed-addtext">＋ 입력 단계</button>
       <button class="${NS}-btn ${NS}-btn-ghost ${NS}-btn-sm" id="${NS}-ed-addabort">＋ 중단 조건</button>
     </div>
     <div class="${NS}-hint">고른 값은 지시문의 <code>{{getvar::변수명}}</code> 자리에 들어가요. 그 자리가 없으면 지시문 끝에 <code>이름: 고른 값</code> 으로 붙어요.</div>
@@ -17413,6 +18321,10 @@ ${list.length > shown.length ? `<button type="button" class="${NS}-btn ${NS}-btn
       editSteps.push({ id: uid(), type: 'choice', var: '', question: '', options: [], condition: null });
       redrawChoices(); updateSummary();
     });
+    ov.querySelector(`#${NS}-ed-addtext`).addEventListener('click', () => {
+      editSteps.push({ id: uid(), type: 'text', var: '', question: '', condition: null });
+      redrawChoices(); updateSummary();
+    });
     ov.querySelector(`#${NS}-ed-addabort`).addEventListener('click', () => {
       editSteps.push({ id: uid(), type: 'abort', condition: { var: '', value: '', rule: 'eq' } });
       redrawChoices(); updateSummary();
@@ -17445,7 +18357,7 @@ ${list.length > shown.length ? `<button type="button" class="${NS}-btn ${NS}-btn
         } });
       }
       // 빈 단계(선택지도 조건도 없는 것)는 버린다
-      q.choices = editSteps.filter(s => s.type === 'abort' ? !!s.condition?.var : (s.options?.length));
+      q.choices = editSteps.filter(s => s.type === 'abort' ? !!s.condition?.var : s.type === 'text' ? !!s.var : (s.options?.length));
       saveSt(); ov.remove();
       onDone?.(); renderBody();
       toast('저장됨', 'success');
@@ -17977,7 +18889,7 @@ ${list.length > shown.length ? `<button type="button" class="${NS}-btn ${NS}-btn
       notifyOnDone: true, showContinueRecent: true, notifyOrphans: true, showGenMeta: false, liveAutoScroll: true,
       threadChatView: false, threadFlow: true, showTurnBadges: true, selEdit: true, bodyMenu: true, anchorThreadHistory: true, chatArchive: false, archiveRecall: false, threadDigest: true,
       
-      askTitleOnGen: false, aiTitleOnGen: false, aiTitleSameCall: false, aiTitlePrompt: '', batchTitlePrompt: '', titleConnectionId: null,
+      studioFileOpen: false, aiTitleOnGen: false, aiTitleSameCall: false, aiTitlePrompt: '', batchTitlePrompt: '', titleConnectionId: null,
       resetRefCharAfterGen: false, serverMaxConcurrent: 4, autoDetect: true, skinWindows: true, skinWinV2: true, translateFromLang: '자동 감지',
       uiMode: 'window', uiPage: 'studio', studioFormId: null, tabTop: 35, formPrompts: {}, presetOrder: [], presetVisible: 9,
       librarySortMode: 'added-old',
@@ -18715,8 +19627,6 @@ ${list.length > shown.length ? `<button type="button" class="${NS}-btn ${NS}-btn
 
     <div class="${NS}-set-section">
       <label class="${NS}-set-label">생성 때 제목</label>
-      ${setToggleRow('asktitle', '주문 칸 위에 제목 칸 두기', st.settings.askTitleOnGen,
-        `이어쓰기 칸 위에도 뜹니다. 새 스와이프에는 묻지 않습니다.`)}
       ${setToggleRow('aititle', 'AI가 제목을 지어 주기', st.settings.aiTitleOnGen,
         `생성이 끝난 뒤 아래 '제목 짓기'의 연결 · 지시문으로 따로 짓습니다(본문 요청에는 섞지 않음). 직접 정한 제목이 우선하고, 이어쓰기에는 적용하지 않습니다.`)}
       ${setToggleRow('aititlesame', '같은 호출로 받기', st.settings.aiTitleSameCall,
@@ -18796,7 +19706,7 @@ ${list.length > shown.length ? `<button type="button" class="${NS}-btn ${NS}-btn
 
     <div class="${NS}-set-section">
       <label class="${NS}-set-label">유실 결과 찾기</label>
-      <div class="${NS}-ctx-note">저장소가 꼬여 목록에서 사라진 결과를 IndexedDB·서버·서버 생성 기록(최근 24시간)에서 찾아 되살립니다. 직접 지운 결과는 찾지 않습니다.</div>
+      <div class="${NS}-ctx-note">저장소가 꼬여 목록에서 사라진 결과를 모든 채팅에서 IndexedDB·서버·서버 생성 기록(최근 24시간)으로 찾아 되살립니다. 직접 지운 결과는 찾지 않습니다.</div>
       <div style="display:flex;gap:6px;margin-top:8px">
         <button class="${NS}-btn ${NS}-btn-ghost ${NS}-btn-sm" id="${NS}-s-recover">찾기</button>
       </div>
@@ -19069,7 +19979,6 @@ ${list.length > shown.length ? `<button type="button" class="${NS}-btn ${NS}-btn
       st.settings.chatArchive           = ov.querySelector(`#${NS}-s-archive`).checked;
       st.settings.archiveRecall         = ov.querySelector(`#${NS}-s-recall`).checked;
       st.settings.threadDigest          = ov.querySelector(`#${NS}-s-digest`).checked;
-      st.settings.askTitleOnGen         = ov.querySelector(`#${NS}-s-asktitle`).checked;
       st.settings.aiTitleOnGen          = ov.querySelector(`#${NS}-s-aititle`).checked;
       st.settings.aiTitleSameCall       = !!ov.querySelector(`#${NS}-s-aititlesame`)?.checked;
       st.settings.batchTitlePrompt      = normPrompt(ov.querySelector(`#${NS}-s-batchtitleprompt`)?.value, BATCH_TITLE_PROMPT_DEFAULT);
