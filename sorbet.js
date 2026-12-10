@@ -1,5 +1,5 @@
 /**
- * ✦ Marinara Engine Extension — 소르베 v1.3.0 ✦
+ * ✦ Marinara Engine Extension — 소르베 v1.3.1 ✦
  *
  * 구조
  * ─────────────────────────────────────────────
@@ -55,7 +55,7 @@
   /* ══════════════════════════════════════════════════════════
    * § 0  상수
    * ══════════════════════════════════════════════════════════ */
-  const VERSION = 'v1.3.0';               // 헤더 주석과 이 값을 함께 올릴 것
+  const VERSION = 'v1.3.1';               // 헤더 주석과 이 값을 함께 올릴 것
   const NS    = 'srb';
   const SK    = 'srb-v1';                 // localStorage: 소규모 설정 + IndexedDB 장애 시 기존 데이터 폴백
   const RECENT_RUNS_MAX = 60;
@@ -11608,6 +11608,7 @@ ${reqHtml}
       return `<article class="${cls} ${NS}-ar-row" ${d}>
   ${check}
   <span class="${NS}-tag ${NS}-tag-${archiveModeClass(q)}">${esc(q.label)}</span>
+  ${folder && !(archiveFolder && archiveFolder !== '__none') ? `<span class="${NS}-tag ${NS}-tag-folder" title="${esc(folder.name)}">${svg('folder')}<span class="${NS}-ar-fname">${esc(folder.name)}</span></span>` : ''}
   <button type="button" class="${NS}-ar-open ${NS}-j-aropen" ${openAttrs}>
     <h3>${esc(title || fmtDate(root.ts))}</h3>
   </button>
@@ -11659,23 +11660,8 @@ ${reqHtml}
         || (archiveIsAll() && String(e.chatName).toLocaleLowerCase('ko').includes(query)))));
     }
     list.sort((a, b) => b.last - a.last);   // 늘 최근 순 — ★ 를 위로 올리면 방금 만든 결과가 밀린다. ★ 만 보기는 머리줄 단추
-    /* 폴더에 든 결과는 폴더 칸 하나로 접는다 — 폴더를 고르지 않았고 검색 중이 아닐 때만.
-       폴더는 양식 · 채팅마다 따로라 거르기 창처럼 이름으로 묶는다. 돌려주는 목록은 폴더 밖 결과뿐이고,
-       접힌 폴더는 folded 에 단다(선택 · 범위 고르기는 화면에 보이는 카드만 다룬다) */
-    if (!archiveFolder && !query) {
-      const by = new Map();
-      for (const e of list) {
-        if (!e.folder) continue;
-        let g = by.get(e.folder.name);
-        if (!g) by.set(e.folder.name, g = { name: e.folder.name, n: 0, last: 0 });
-        g.n += 1; if (e.last > g.last) g.last = e.last;
-      }
-      if (by.size) {
-        const loose = list.filter(e => !e.folder);
-        loose.folded = [...by.values()].sort((a, b) => b.last - a.last);
-        return loose;
-      }
-    }
+    /* 폴더에 든 결과도 첫 목록에 그대로 보인다(폴더는 카드의 태그로 보이고, 거르기 · 폴더 창으로 좁혀 본다).
+       예전에는 폴더 칸 하나로 접어 첫 목록에서 빼서, 폴더에 넣으면 보관함에서 사라진 것처럼 보였다 */
     return list;
   }
 
@@ -11834,7 +11820,6 @@ ${reqHtml}
       return `<div class="${NS}-empty ${NS}-ar-empty"><div>${archiveIsAll() ? '결과가 없습니다.' : '이 채팅에 결과가 없습니다.'}</div>
       <button type="button" class="${NS}-st-link ${NS}-j-page" data-page="studio">주방으로 가기</button></div>`;
     }
-    const folded = list.folded || [];
     // 폴더 안 — 돌아가는 줄. '폴더 밖'은 폴더가 아니라 거르기라 줄을 그리지 않는다
     const inFolder = archiveFolder && archiveFolder !== '__none';
     const folderName = !inFolder ? '' : archiveFolder.startsWith('n:') ? archiveFolder.slice(2) : (list[0]?.folder?.name || '폴더');
@@ -11848,9 +11833,7 @@ ${reqHtml}
   <div class="${NS}-ar-crumb-gap"></div>
   <button type="button" class="${NS}-btn ${NS}-btn-ghost ${NS}-btn-sm ${NS}-tr-del ${NS}-j-arfdel" data-name="${esc(folderName)}" title="폴더만 지우고 안의 결과는 폴더 밖으로">폴더 삭제</button>
 </div>${(() => { const note = archiveFolderNote(folderName); return note ? `<div class="${NS}-ar-crumb-note">${esc(note)}</div>` : ''; })()}` : '';
-    if (!list.length && !folded.length) return `${crumb}<div class="${NS}-empty ${NS}-ar-empty"><div>조건에 맞는 결과가 없습니다.</div></div>`;
-    if (!list.length) return `<div class="${NS}-empty ${NS}-ar-empty"><div>폴더 밖에는 결과가 없습니다.</div>
-      <button type="button" class="${NS}-btn ${NS}-btn-primary ${NS}-btn-sm ${NS}-j-arfolders">폴더 보기</button></div>`;
+    if (!list.length) return `${crumb}<div class="${NS}-empty ${NS}-ar-empty"><div>조건에 맞는 결과가 없습니다.</div></div>`;
     const shown = list.slice(0, archiveLimit);
     return `${crumb}${shown.length ? `<div class="${NS}-ar-grid${archiveListView() ? ' ' + NS + '-ar-list' : ''}">${shown.map(archiveCardHtml).join('')}</div>` : ''}
 ${list.length > shown.length ? `<button type="button" class="${NS}-btn ${NS}-btn-ghost ${NS}-ar-more ${NS}-j-armore">더 보기 · ${list.length - shown.length}개 남음</button>` : ''}`;
