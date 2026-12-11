@@ -1,5 +1,5 @@
 /**
- * ✦ Marinara Engine Extension — 소르베 v1.3.1 ✦
+ * ✦ Marinara Engine Extension — 소르베 v1.3.2 ✦
  *
  * 구조
  * ─────────────────────────────────────────────
@@ -55,7 +55,7 @@
   /* ══════════════════════════════════════════════════════════
    * § 0  상수
    * ══════════════════════════════════════════════════════════ */
-  const VERSION = 'v1.3.1';               // 헤더 주석과 이 값을 함께 올릴 것
+  const VERSION = 'v1.3.2';               // 헤더 주석과 이 값을 함께 올릴 것
   const NS    = 'srb';
   const SK    = 'srb-v1';                 // localStorage: 소규모 설정 + IndexedDB 장애 시 기존 데이터 폴백
   const RECENT_RUNS_MAX = 60;
@@ -4248,9 +4248,54 @@ const DEFAULT_CSS = `/* 소르베 기본 디자인 (자유롭게 수정하세요
     }, 700);
   }
 
+  async function mergeServerBeforePut(chatId) {
+    let saved = null;
+    try { saved = await GET(`/sorbet/results/${encodeURIComponent(chatId)}`); }
+    catch (e) { console.warn('[소르베] 올리기 전 서버본 읽기 실패 — 이 기기 것으로 올림:', chatId, e?.message); }
+    // 여기서부터 끝까지 기다리지 않는다 — 받는 사이 붙은 결과까지 이 기기 것으로 본다
+    const local = resultSnapshotForChat(chatId);
+    if (!saved?.exists || !saved.data || typeof saved.data !== 'object') return local;
+    if (saved.updatedAt && saved.updatedAt === _serverResultUpdatedAt.get(chatId)) return local;   // 그사이 아무도 안 올렸다
+    const server = {};
+    for (const [qrId, list] of Object.entries(saved.data)) if (Array.isArray(list) && list.length) server[qrId] = list;
+    // 시작할 때 합치기와 같은 규칙: 같은 편은 이 기기 것, 한쪽에만 있는 편은 남기고, 기준에 있는데 한쪽에서 빠진 편은 지운 것
+    const wrap = (byQr) => Object.fromEntries(Object.entries(byQr).map(([q, l]) => [q, { [chatId]: l }]));
+    const merged = {};
+    for (const qrId of new Set([...Object.keys(server), ...Object.keys(local)])) {
+      const list = dedupeTreeIds(mergeResultTree(server[qrId], local[qrId]), treeParents(local[qrId])).list;
+      // 순서는 이 기기 것 그대로, 저쪽에서만 새로 생긴 결과는 만든 때 자리에(목록은 새것이 앞)
+      const mine = new Set((local[qrId] || []).map(x => x?.id));
+      const byId = new Map(list.map(x => [x?.id, x]));
+      const ordered = (local[qrId] || []).map(x => byId.get(x?.id)).filter(Boolean);
+      for (const x of list) {
+        if (mine.has(x?.id)) continue;
+        const at = Date.parse(x?.ts) || 0, pos = ordered.findIndex(y => (Date.parse(y?.ts) || 0) <= at);
+        if (pos < 0) ordered.push(x); else ordered.splice(pos, 0, x);
+      }
+      merged[qrId] = { [chatId]: ordered };
+    }
+    const out = resultSnapshotForChat(chatId, dropDeletedResults(merged, wrap(local), wrap(server)));
+    if (JSON.stringify(out) !== JSON.stringify(local)) {
+      for (const [qrId, byChat] of Object.entries(st.results || {})) {
+        if (byChat && Object.prototype.hasOwnProperty.call(byChat, chatId) && !out[qrId]) delete byChat[chatId];
+      }
+      for (const [qrId, list] of Object.entries(out)) (st.results[qrId] ??= {})[chatId] = list;
+      if (_idbOK) {
+        try { await idbPut(chatId, out); _idbSig.set(chatId, JSON.stringify(resultSnapshotForChat(chatId))); }
+        catch (e) { console.warn('[소르베] 합친 결과 IndexedDB 저장 실패:', chatId, e?.message); }
+      }
+      saveSt();
+      if (panelOpen && chatCache?.chatId === chatId) renderBody();
+    }
+    return resultSnapshotForChat(chatId);
+  }
+
   async function putServerResultsForChat(chatId) {
     if (!serverSyncEnabled() || !_serverSyncReady || _serverSyncApplying || !chatId) return false;
-    const data = resultSnapshotForChat(chatId);
+    /* 마지막으로 맞춘 뒤 다른 기기 · 탭이 이 채팅을 올렸으면 그것부터 합친다. 그냥 덮으면 이 기기의 옛 사본이
+       그쪽에서 새로 만든 결과를 서버에서 지우고, 그 기기는 '기준에 있는데 서버에 없다 = 지웠다'로 읽어 자기 것도 지웠다.
+       한 기기가 생성 중이라 받아 오기(pullServerChanges)를 오래 쉬는 동안 특히 잘 생겼다 */
+    const data = await mergeServerBeforePut(chatId);
     if (!Object.keys(data).length) {
       await DEL(`/sorbet/results/${encodeURIComponent(chatId)}`);
       setResultSyncBase(chatId, {});
@@ -5814,7 +5859,7 @@ const DEFAULT_CSS = `/* 소르베 기본 디자인 (자유롭게 수정하세요
       if (info.status === 'done') {
         /* 여기서 지우면 안 된다. 결과를 트리에 붙이기 전에 탭이 죽으면
            서버에도 없고 우리에게도 없는 상태가 된다. 붙인 뒤에 지운다. */
-        return { content: normNL(info.content ?? ''), runId };
+        return { content: normNL(info.content ?? ''), runId, finishedAt: info.finishedAt || null };
       }
     }
   }
@@ -5950,7 +5995,8 @@ const DEFAULT_CSS = `/* 소르베 기본 디자인 (자유롭게 수정하세요
     // 원래 붙었던 id 로 붙인다 — 이어쓴 뒤 편의 parentId 가 이 id 를 가리킨다. 그 id 가 이미 있으면 같은 결과다
     if (desc.nodeId && findSegRoot(qrId, chatId, desc.nodeId)) return false;
     const node = {
-      id: desc.nodeId || uid(), ts: new Date().toISOString(), runId: desc.runId,
+      /* 시각은 생성이 실제로 끝난 때 — 나중에 회수 · '유실된 결과 찾기'로 붙여도 그때 만든 결과로 보이고 그 자리에 선다 */
+      id: desc.nodeId || uid(), ts: (Date.parse(desc.at || '') ? new Date(desc.at).toISOString() : new Date().toISOString()), runId: desc.runId,
       recovered: true,   // 같은 생성이 원래 자리에서도 돌아오면 원래 것을 남긴다(dedupeRunCopies)
       chatId, chatName: desc.chatName,
       content,
@@ -5968,7 +6014,10 @@ const DEFAULT_CSS = `/* 소르베 기본 디자인 (자유롭게 수정하세요
     };
     if (desc.kind === 'root') {
       node.anchorMsg = desc.anchorMsg || null;
-      resultsFor(qrId, chatId).unshift(node);
+      // 결과 목록은 새것이 앞 — 늦게 붙은 옛 결과는 만든 때 자리에 끼운다
+      const list = resultsFor(qrId, chatId), at = Date.parse(node.ts) || 0;
+      const pos = list.findIndex(x => (Date.parse(x?.ts) || 0) <= at);
+      if (pos < 0) list.push(node); else list.splice(pos, 0, node);
       if (desc.file) fileNewRoot(chatId, qrId, node, desc.file);
     } else {
       const hit = findSegRoot(qrId, chatId, desc.parentId);
@@ -6018,7 +6067,7 @@ const DEFAULT_CSS = `/* 소르베 기본 디자인 (자유롭게 수정하세요
       genStateChanged();
       try {
         const out = await pollServerRun(desc.runId, { maxMs: SERVER_RUN_MAX_MS, signal: ctrl.signal, onText: t => setLiveText(key, t) });
-        if (attachPendingResult(desc, out.content)) recovered += 1;
+        if (attachPendingResult({ ...desc, at: out.finishedAt || desc.startedAt }, out.content)) recovered += 1;
         finalizePendingRun(desc.runId);
       } catch (e) {
         if (e.name === 'AbortError') {   // 카드에서 직접 멈춘 것 — 서버에도 알린다
@@ -6941,6 +6990,137 @@ const DEFAULT_CSS = `/* 소르베 기본 디자인 (자유롭게 수정하세요
     });
     return m;
   }
+  /* 폴더 고르기 — 맨 위 찾기 칸으로 폴더 이름을 좁히고, 없는 이름이면 그 이름으로 새 폴더를 만든다.
+     폴더가 수십 개가 돼도 메뉴를 훑지 않게. Enter = 딱 맞는 이름 → 하나 남은 것 → 새 폴더 순.
+     onPick(이름 | null) — null 은 폴더 밖으로. extra 는 목록 아래에 붙는 메뉴 항목 */
+  /* 이름 찾기용 열쇠 — 띄어쓰기 · 보이지 않는 글자를 빼고, 한글 자모가 풀려 저장된 이름(NFD)도 합쳐서 맞춘다.
+     띄어 친 이름으로 붙여 쓴 이름도 찾고, 앞 글자만 쳐도 둘 다 나온다 */
+  const nameKey = v => String(v || '').normalize('NFC').replace(/[\s\u200b-\u200d\u2060\ufeff]+/g, '').toLocaleLowerCase('ko');
+  // 딱 같은 이름인지 — 띄어쓰기 수 · 자모 형태만 다르면 같은 이름
+  const sameName = (a, b) => String(a || '').normalize('NFC').replace(/\s+/g, ' ').trim().toLocaleLowerCase('ko')
+    === String(b || '').normalize('NFC').replace(/\s+/g, ' ').trim().toLocaleLowerCase('ko');
+  function openFolderPicker(anchor, { names = [], current = null, onPick, extra = [] }) {
+    const items = [
+      ...names.map(n => ({ icon: svg('folder'), label: n, sub: n === current ? '현재 폴더' : '', onClick: () => onPick(n) })),
+      ...(names.length ? [{ sep: true }] : []),
+      { icon: svg('close'), label: '폴더 밖으로', onClick: () => onPick(null) },
+      ...extra,
+    ];
+    const m = typeof anchor?.x === 'number' ? openMenuAt(anchor.x, anchor.y, items) : openMenu(anchor, items);
+    m.classList.add(`${NS}-fpick`);
+    const head = document.createElement('div');
+    head.className = `${NS}-fpick-head`;
+    head.innerHTML = `<input type="text" class="${NS}-set-input" maxlength="60" placeholder="${names.length ? '폴더 찾기 · 새 이름' : '새 폴더 이름'}" aria-label="폴더 찾기">
+<button type="button" class="${NS}-menu-item ${NS}-fpick-new" hidden>${svg('folderPlus')}<span></span></button>`;
+    m.prepend(head);
+    // 찾기 칸만큼 길어졌다 — 화면 아래로 넘치면 위로 당긴다
+    const over = m.getBoundingClientRect().bottom - (innerHeight - 8);
+    if (over > 0) m.style.top = `${Math.max(8, parseFloat(m.style.top) - over)}px`;
+    const inp = head.querySelector('input'), mk = head.querySelector(`.${NS}-fpick-new`);
+    const rows = [...m.querySelectorAll(`.${NS}-menu-item[data-i]`)].filter(b => +b.dataset.i < names.length);
+    const norm = v => String(v || '').replace(/\s+/g, ' ').trim();
+    const visible = () => rows.filter(b => !b.hidden);
+    const filter = () => {
+      const q = nameKey(inp.value);
+      for (const b of rows) {
+        b.hidden = !!q && !nameKey(names[+b.dataset.i]).includes(q);
+        const sub = b.nextElementSibling;
+        if (sub?.classList.contains(`${NS}-menu-sub`)) sub.hidden = b.hidden;
+      }
+      const exact = names.some(n => sameName(n, inp.value));
+      mk.hidden = !q || exact;
+      mk.querySelector('span').textContent = q ? `"${norm(inp.value)}" 새 폴더` : '';
+    };
+    const create = () => { const v = norm(inp.value); if (!v) return; m._close?.(); onPick(v); };
+    inp.addEventListener('input', filter);
+    inp.addEventListener('keydown', (e) => {
+      if (e.key !== 'Enter' || e.isComposing) return;
+      e.preventDefault();
+      const q = nameKey(inp.value);
+      const exact = names.find(n => sameName(n, inp.value));
+      if (exact) { m._close?.(); onPick(exact); return; }
+      const vis = visible();
+      if (q && vis.length === 1) { vis[0].click(); return; }
+      create();
+    });
+    mk.addEventListener('click', (e) => { e.stopPropagation(); create(); });
+    setTimeout(() => inp.focus(), 0);
+    return m;
+  }
+
+  /* 주방 폴더 · 태그 칸의 제안 목록. 브라우저 기본 목록(datalist)은 길이를 못 정하고 '새로 만들기'를 못 보여 줘서 직접 그린다.
+     치면 있는 이름이 좁혀지고, 없는 이름이면 맨 위에 '새 폴더 · 새 태그'가 뜬다. ↑↓ Enter Esc */
+  let _sugg = null;
+  function closeInputSuggest() { _sugg?.box.remove(); _sugg = null; removeEventListener('scroll', suggScrolled, true); removeEventListener('resize', closeInputSuggest); }
+  // 칸이 움직이면 목록이 떨어져 남는다 — 목록 자체를 내리는 것 말고는 닫는다
+  function suggScrolled(e) { if (_sugg && !_sugg.box.contains(e.target)) closeInputSuggest(); }
+  function showInputSuggest(inp) {
+    const tags = inp.dataset.k === 'tags', cid = chatCache?.chatId;
+    const all = tags ? chatUserTags(cid) : chatFolderNames(cid);
+    const norm = v => String(v || '').replace(/\s+/g, ' ').trim();
+    const parts = tags ? inp.value.split(',') : [inp.value];
+    const q = norm(parts[parts.length - 1]), ql = nameKey(q);
+    const taken = tags ? new Set(parts.slice(0, -1).map(nameKey)) : new Set();
+    const hits = all.filter(n => !taken.has(nameKey(n)) && (!ql || nameKey(n).includes(ql)));
+    const exact = all.some(n => sameName(n, q));
+    const rows = [...(q && !exact ? [{ name: q, isNew: true }] : []), ...hits.map(name => ({ name }))];
+    if (!rows.length || (!tags && rows.length === 1 && !rows[0].isNew && rows[0].name === q)) { closeInputSuggest(); return; }
+    if (!_sugg || _sugg.inp !== inp) {
+      closeInputSuggest();
+      const box = document.createElement('div');
+      box.className = `${NS}-menu ${NS}-st-sugg`;
+      box.setAttribute('role', 'listbox');
+      box.addEventListener('mousedown', e => e.preventDefault());   // 칸에서 포커스가 빠지지 않게
+      box.addEventListener('click', (e) => {
+        const b = e.target.closest(`.${NS}-menu-item`); if (!b || !_sugg) return;
+        pickInputSuggest(_sugg.rows[+b.dataset.i]);
+      });
+      document.body.appendChild(box);
+      _sugg = { inp, box, rows: [], at: -1 };
+      addEventListener('scroll', suggScrolled, true); addEventListener('resize', closeInputSuggest);
+    }
+    _sugg.rows = rows; _sugg.at = -1;
+    _sugg.box.innerHTML = rows.map((r, i) => `<button type="button" class="${NS}-menu-item" role="option" data-i="${i}" tabindex="-1">${
+      r.isNew ? svg(tags ? 'tag' : 'folderPlus') : (tags ? '<b class="' + NS + '-st-sugg-hash">#</b>' : svg('folder'))}<span>${
+      r.isNew ? `"${esc(r.name)}" ${tags ? '새 태그' : '새 폴더'}` : esc(r.name)}</span></button>`).join('');
+    // 칸 바로 아래, 칸 폭에 맞춘다. 아래가 모자라면 위로
+    const rc = inp.getBoundingClientRect(), box = _sugg.box;
+    box.style.left = `${Math.max(8, Math.min(rc.left, innerWidth - Math.max(rc.width, 180) - 8))}px`;
+    box.style.width = `${Math.max(rc.width, 180)}px`;
+    box.style.maxWidth = 'none';
+    const below = innerHeight - rc.bottom - 12, above = rc.top - 12;
+    const up = below < 140 && above > below;
+    box.style.maxHeight = `${Math.min(216, up ? above : below)}px`;
+    if (up) { box.style.top = ''; box.style.bottom = `${innerHeight - rc.top + 4}px`; }
+    else { box.style.bottom = ''; box.style.top = `${rc.bottom + 4}px`; }
+  }
+  function pickInputSuggest(row) {
+    if (!_sugg || !row) return;
+    const inp = _sugg.inp, tags = inp.dataset.k === 'tags';
+    if (tags) {
+      const parts = inp.value.split(',').slice(0, -1).map(t => t.trim()).filter(Boolean);
+      inp.value = [...parts, row.name].join(', ') + ', ';
+    } else inp.value = row.name;
+    inp.dispatchEvent(new Event('input', { bubbles: true }));
+    if (!tags) closeInputSuggest();
+    inp.focus();
+  }
+  function keyInputSuggest(e) {
+    if (!_sugg || _sugg.inp !== e.target) return false;
+    const n = _sugg.rows.length;
+    if (e.key === 'Escape') { closeInputSuggest(); e.preventDefault(); e.stopPropagation(); return true; }
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+      // -1 = 칸에 친 그대로. 끝에서 한 번 더 누르면 칸으로 돌아온다
+      if (e.key === 'ArrowDown') _sugg.at = _sugg.at + 1 >= n ? -1 : _sugg.at + 1;
+      else _sugg.at = _sugg.at - 1 < -1 ? n - 1 : _sugg.at - 1;
+      [..._sugg.box.children].forEach((b, i) => b.classList.toggle(`${NS}-sugg-on`, i === _sugg.at));
+      _sugg.box.children[_sugg.at]?.scrollIntoView({ block: 'nearest' });
+      e.preventDefault(); return true;
+    }
+    if (e.key === 'Enter' && !e.isComposing && _sugg.at >= 0) { pickInputSuggest(_sugg.rows[_sugg.at]); e.preventDefault(); return true; }
+    return false;
+  }
+
   // 우클릭 메뉴 — 누른 자리에 띄우고, 화면 밖으로 나가면 안쪽으로 당긴다
   function openMenuAt(x, y, items) {
     const m = openMenu({ getBoundingClientRect: () => ({ left: x, right: x, top: y, bottom: y }), contains: () => false }, items);
@@ -7141,7 +7321,11 @@ const DEFAULT_CSS = `/* 소르베 기본 디자인 (자유롭게 수정하세요
 .${NS}-st-clrw { position:relative; display:flex; flex:1 1 0; min-width:0; }
 .${NS}-st-file > .${NS}-st-clrw { flex:1 1 0; }
 .${NS}-st-clrw > input { padding-right:28px !important; }
-.${NS}-st-clrw > input::-webkit-calendar-picker-indicator { display:none !important; }   /* 고르기 목록 화살표가 ×와 겹친다 — 목록은 치거나 ↓ 로 연다 */
+.${NS}-st-sugg { min-width:0; }
+.${NS}-st-sugg .${NS}-menu-item { min-height:0 !important; padding:6px 10px; }
+.${NS}-st-sugg .${NS}-menu-item > span { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; min-width:0; }
+.${NS}-st-sugg .${NS}-sugg-on { background:color-mix(in srgb, var(--primary,#7c3aed) 18%, transparent); }
+.${NS}-st-sugg-hash { width:15px; text-align:center; flex-shrink:0; color:var(--muted-foreground,#94a3b8); font-weight:600; }
 .${NS}-st-clr {
   position:absolute; right:4px; top:50%; transform:translateY(-50%);
   width:22px; height:22px; padding:0; border:0; border-radius:50%; background:transparent;
@@ -7270,6 +7454,7 @@ const DEFAULT_CSS = `/* 소르베 기본 디자인 (자유롭게 수정하세요
 .${NS}-ar-reader-chat:hover { color:var(--foreground,#e2e8f0); border-color:color-mix(in srgb, var(--primary,#7c3aed) 45%, transparent); }
 .${NS}-ar-reader-chat svg { width:13px; height:13px; flex-shrink:0; }
 .${NS}-ar-reader-chat > span { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; min-width:0; }
+.${NS}-ar-folder-none > span { opacity:.7; }
 .${NS}-ar-reader-chat b { font-size:11px; padding:1px 6px; border-radius:999px; background:color-mix(in srgb, var(--color-warning,#d97706) 18%, transparent); }
 /* 좁은 화면: 제목은 ← 옆 한 줄을 다 쓰고(두 줄까지), 채팅·채팅 옮기기·양식은 그 아래 줄로 */
 @media (max-width:600px) {
@@ -8182,6 +8367,13 @@ const DEFAULT_CSS = `/* 소르베 기본 디자인 (자유롭게 수정하세요
   font-size:var(--srb-fs-base);
 }
 .${NS}-menu > * { flex-shrink:0; }   /* 긴 메뉴에서 항목이 눌려 줄지 않고 메뉴가 스크롤된다 */
+/* 폴더 고르기 — 찾기 칸은 목록을 내려도 위에 붙어 있다. 붙은 칸 위로 목록이 비치지 않게 메뉴 안쪽 여백(8px)까지 덮는다 */
+.${NS}-fpick { min-width:220px; padding-top:0; }
+.${NS}-fpick-head { position:sticky; top:0; z-index:1; display:flex; flex-direction:column; gap:2px; margin:0 -8px 4px; padding:8px 8px 6px;
+  background:var(--card,#1e1e2a); border-bottom:1px solid var(--border,rgba(255,255,255,.1)); }
+.${NS}-fpick-head > input { margin:0; }
+.${NS}-fpick-new { margin-top:4px; }
+.${NS}-fpick [hidden] { display:none !important; }
 .${NS}-archive { position:relative; }
 .${NS}-menu.${NS}-filterpop { position:absolute; z-index:20;
   /* 목록 위에 뜨므로 뒤 카드가 비치지 않게 — 테마의 반투명 카드색을 불투명 바탕 위에 얹는다 */
@@ -11104,11 +11296,9 @@ ${cs.aborted ? `<div class="${NS}-st-warn">이 선택 조합으로는 실행되�
 <span class="${NS}-st-clrw"><input type="text" class="${NS}-set-input ${NS}-st-title" data-id="${q.id}" maxlength="80" value="${esc(d.title || '')}" placeholder="제목 (비우면 ${st.settings.aiTitleOnGen ? 'AI가 지음' : '생성 시각'})" aria-label="제목"><button type="button" class="${NS}-st-clr ${NS}-j-stclr" tabindex="-1" aria-label="지우기" title="지우기">${svg('close')}</button></span>
 <div class="${NS}-st-file">
   <span class="${NS}-st-file-ic" aria-hidden="true">${svg('folder')}</span>
-  <span class="${NS}-st-clrw"><input type="text" class="${NS}-set-input ${NS}-st-fileinp" data-id="${q.id}" data-k="folder" maxlength="40" list="${NS}-st-folders" value="${esc(d.folder || '')}" placeholder="폴더" aria-label="폴더"><button type="button" class="${NS}-st-clr ${NS}-j-stclr" tabindex="-1" aria-label="지우기" title="지우기">${svg('close')}</button></span>
+  <span class="${NS}-st-clrw"><input type="text" class="${NS}-set-input ${NS}-st-fileinp" data-id="${q.id}" data-k="folder" maxlength="40" autocomplete="off" value="${esc(d.folder || '')}" placeholder="폴더" aria-label="폴더"><button type="button" class="${NS}-st-clr ${NS}-j-stclr" tabindex="-1" aria-label="지우기" title="지우기">${svg('close')}</button></span>
   <span class="${NS}-st-file-ic" aria-hidden="true">#</span>
-  <span class="${NS}-st-clrw"><input type="text" class="${NS}-set-input ${NS}-st-fileinp" data-id="${q.id}" data-k="tags" maxlength="120" list="${NS}-st-tags" value="${esc(d.tags || '')}" placeholder="태그1, 태그2" aria-label="태그"><button type="button" class="${NS}-st-clr ${NS}-j-stclr" tabindex="-1" aria-label="지우기" title="지우기">${svg('close')}</button></span>
-  <datalist id="${NS}-st-folders">${chatFolderNames(chatCache?.chatId).map(n => `<option value="${esc(n)}">`).join('')}</datalist>
-  <datalist id="${NS}-st-tags">${chatUserTags(chatCache?.chatId).map(n => `<option value="${esc(n)}">`).join('')}</datalist>
+  <span class="${NS}-st-clrw"><input type="text" class="${NS}-set-input ${NS}-st-fileinp" data-id="${q.id}" data-k="tags" maxlength="120" autocomplete="off" value="${esc(d.tags || '')}" placeholder="태그1, 태그2" aria-label="태그"><button type="button" class="${NS}-st-clr ${NS}-j-stclr" tabindex="-1" aria-label="지우기" title="지우기">${svg('close')}</button></span>
 </div>
   </div>
 </details>
@@ -11262,6 +11452,9 @@ ${reqHtml}
       addPendingImages(`qr:${ta.dataset.id}`, files);
     });
 
+    bd.addEventListener('focusin', (e) => { const fi = e.target.closest?.(`.${NS}-st-fileinp`); if (fi) showInputSuggest(fi); });
+    bd.addEventListener('focusout', (e) => { if (_sugg && e.target === _sugg.inp) closeInputSuggest(); });
+    bd.addEventListener('keydown', (e) => { keyInputSuggest(e); }, true);
     bd.addEventListener('input', (e) => {
       const tt = e.target.closest?.(`.${NS}-st-title`);
       const fi = e.target.closest?.(`.${NS}-st-fileinp`);
@@ -11270,6 +11463,7 @@ ${reqHtml}
         const d = studioDraft(q.id);
         if (tt) d.title = tt.value; else d[fi.dataset.k] = fi.value;
         const sum = bd.querySelector(`.${NS}-j-stfilesum`); if (sum) sum.textContent = studioFileSummary(d);
+        if (fi) showInputSuggest(fi);
         return;
       }
       const tx = e.target.closest?.(`.${NS}-j-sttext`);
@@ -12305,11 +12499,14 @@ ${list.length > shown.length ? `<button type="button" class="${NS}-btn ${NS}-btn
   }
   const arGenerating = (e) => [...generatingKeys].some(k => k.startsWith(`${e.q.id}::${e.chatId}::`));
 
-  /* 폴더 — 폴더는 채팅·양식마다 따로라 이름으로 맞춘다. 같은 이름이 없는 곳에는 만든다. */
-  function archiveBulkFolderItems() {
+  /* 폴더 — 폴더는 채팅·양식마다 따로라 이름으로 맞춘다. 같은 이름이 없는 곳에는 만든다.
+     고르기에는 고른 결과들의 채팅에서 쓰는 폴더 이름이 모두 보인다(찾기 칸으로 좁힌다) */
+  function openArchiveBulkFolder(anchor) {
     const picked = archivePicked();
+    if (!picked.length) return;
     const names = [];
-    for (const e of picked) for (const f of resultFolderState(e.chatId, e.q.id).folders) if (!names.includes(f.name)) names.push(f.name);
+    for (const cid of new Set(picked.map(e => e.chatId))) for (const n of chatFolderNames(cid)) if (!names.includes(n)) names.push(n);
+    const curs = new Set(picked.map(e => { const fs = resultFolderState(e.chatId, e.q.id); return fs.folders.find(f => f.id === fs.map[e.root.id])?.name || ''; }));
     const put = (name) => {
       let n = 0;
       for (const e of picked) {
@@ -12323,16 +12520,7 @@ ${list.length > shown.length ? `<button type="button" class="${NS}-btn ${NS}-btn
       saveSt(); renderBody();
       toast(name ? `${n}개를 "${name}" 폴더에 넣었습니다.` : `${n}개를 폴더 밖으로 꺼냈습니다.`, 'success');
     };
-    return [
-      { icon: svg('folderPlus'), label: '새 폴더 만들어 넣기', onClick: () => {
-          const raw = prompt('폴더 이름', '새 폴더');
-          if (raw != null && raw.trim()) put(raw.trim());
-        } },
-      ...(names.length ? [{ sep: true }] : []),
-      ...names.map(name => ({ icon: svg('folder'), label: name, onClick: () => put(name) })),
-      { sep: true },
-      { icon: svg('close'), label: '폴더 밖으로', onClick: () => put(null) },
-    ];
+    openFolderPicker(anchor, { names, current: curs.size === 1 ? [...curs][0] || null : null, onPick: put });
   }
 
   /* 제목 떼기 — 예전 결과의 본문 첫 줄에 남은 [제목] … 을 떼어 그 편의 제목으로 옮긴다(이어쓴 편까지).
@@ -12602,7 +12790,7 @@ ${list.length > shown.length ? `<button type="button" class="${NS}-btn ${NS}-btn
   }
   // 보고 있는 것이 그대로면 다시 그리지 않는다 — renderBody() 는 자주 불리고, HTML 결과가 다시 뜨면 깜빡인다
   function archiveReaderSig(chatId, hit) {
-    return JSON.stringify([chatId, archiveOpen.qrId, archiveOpen.segId, hit.root, [..._busySegIds].sort()]);
+    return JSON.stringify([chatId, archiveOpen.qrId, archiveOpen.segId, hit.root, [..._busySegIds].sort(), resultFolderState(chatId, archiveOpen.qrId).map[hit.root.id] || '']);
   }
   function renderArchiveReader(bd, force = false, carried = null) {
     const o = archiveOpen, chatId = o.chatId || null;
@@ -12627,6 +12815,12 @@ ${list.length > shown.length ? `<button type="button" class="${NS}-btn ${NS}-btn
     </button>
     <span class="${NS}-tag ${NS}-tag-${archiveModeClass(q || {})}">${esc(q?.label || '')}</span>
   </div>
+  ${(() => {
+    const fst = resultFolderState(chatId, o.qrId);
+    const fname = fst.folders.find(f => f.id === fst.map[hit.root.id])?.name || '';
+    return `<button type="button" class="${NS}-ar-reader-chat ${NS}-ar-reader-folder${fname ? '' : ' ' + NS + '-ar-folder-none'}"
+      title="폴더 정하기" aria-label="폴더 정하기">${svg('folder')}<span>${esc(fname || '폴더 없음')}</span>${svg('chevronDown')}</button>`;
+  })()}
   <div class="${NS}-ar-reader-tags" role="group" aria-label="내 태그">
     ${userTags(hit.root).map(tg => `<span class="${NS}-utag">#${esc(tg)}<button type="button" class="${NS}-j-uttagdel" data-tag="${esc(tg)}" aria-label="태그 ${esc(tg)} 빼기" title="빼기">×</button></span>`).join('')}
     ${userTags(hit.root).length < USER_TAG_MAX ? `<input type="text" class="${NS}-utag-input" maxlength="20" placeholder="＋ 태그" aria-label="태그 추가 (Enter)">` : ''}
@@ -12665,11 +12859,31 @@ ${list.length > shown.length ? `<button type="button" class="${NS}-btn ${NS}-btn
       const pick = (sel, from = hdRow) => from.querySelector(sel);
       const facts = document.createElement('div');
       facts.className = `${NS}-ar-info-row`;
-      facts.append(...[pick(`.${NS}-ar-reader-chat`), pick(`:scope > .${NS}-tag`), pick(`.${NS}-j-vaskshow`), pick(`.${NS}-viewer-result-row > .${NS}-badge`), tagsRow].filter(Boolean));
+      facts.append(...[pick(`.${NS}-ar-reader-chat`), pick(`:scope > .${NS}-tag`), wrap.querySelector(`.${NS}-ar-reader-folder`), pick(`.${NS}-j-vaskshow`), pick(`.${NS}-viewer-result-row > .${NS}-badge`), tagsRow].filter(Boolean));
       info.append(facts, ...[vhd.querySelector(`#${NS}-v-memo-preview`)].filter(Boolean));
       hdRow.after(info);
       hdRow.appendChild(tools);
     }
+    // 폴더 — 보관함 카드의 폴더 단추와 같은 고르기(찾기 칸 · 새 폴더)
+    const folderBtn = wrap.querySelector(`.${NS}-ar-reader-folder`);
+    folderBtn?.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const r = findSegRoot(o.qrId, chatId, o.segId)?.root; if (!r) return;
+      const state = resultFolderState(chatId, o.qrId);
+      const curName = state.folders.find(f => f.id === state.map[r.id])?.name || null;
+      openFolderPicker(folderBtn, {
+        names: chatFolderNames(chatId), current: curName,
+        onPick: (name) => {
+          if (!name) delete state.map[r.id];
+          else {
+            const f = state.folders.find(x => x.name === name) || createResultFolder(chatId, o.qrId, name);
+            if (!f) return;
+            state.map[r.id] = f.id;
+          }
+          saveSt(); renderArchiveReader(bd, true);
+        },
+      });
+    });
     // 내 태그 — Enter(또는 쉼표)로 넣고 × 로 뺀다. 한글 조합 중 Enter 는 넘긴다
     const tagIn = wrap.querySelector(`.${NS}-utag-input`);
     const redrawTags = () => { renderArchiveReader(bd, true); wrap = bd.firstElementChild; wrap.querySelector(`.${NS}-utag-input`)?.focus(); };
@@ -12802,7 +13016,7 @@ ${list.length > shown.length ? `<button type="button" class="${NS}-btn ${NS}-btn
         chatCache?.chatId && { icon: svg('edit'), label: '이 채팅 제목 한꺼번에', onClick: openBulkTitleEditor },
         { sep: true },
         { icon: svg('tag'), label: one ? '태그' : `태그 (${n}개)`, onClick: sub(archiveBulkTagItems) },
-        { icon: svg('folder'), label: '폴더', onClick: sub(archiveBulkFolderItems) },
+        { icon: svg('folder'), label: '폴더', onClick: () => openArchiveBulkFolder({ x, y }) },
         { icon: svg(allFav ? 'starOff' : 'starOn'), label: allFav ? '즐겨찾기 끄기' : '즐겨찾기', onClick: archiveBulkFav },
         { sep: true },
         { icon: svg('branch'), label: '양식 바꾸기', onClick: sub(() => moveTargetItems(null, target => archiveBulkMove(target))) },
@@ -12945,7 +13159,7 @@ ${list.length > shown.length ? `<button type="button" class="${NS}-btn ${NS}-btn
       const sm = t.closest(`.${NS}-j-arselmore`);
       if (sm) { e.stopPropagation(); if (archiveSelected.size) openMenu(sm, archiveSelMoreItems(sm)); return; }
       const bf = t.closest(`.${NS}-j-arbulkfolder`);
-      if (bf) { e.stopPropagation(); if (archiveSelected.size) openMenu(bf, archiveBulkFolderItems()); return; }
+      if (bf) { e.stopPropagation(); if (archiveSelected.size) openArchiveBulkFolder(bf); return; }
       if (t.closest(`.${NS}-j-arbulkfav`)) { e.stopPropagation(); if (archiveSelected.size) archiveBulkFav(); return; }
       const bt = t.closest(`.${NS}-j-arbulktag`);
       if (bt) { e.stopPropagation(); if (archiveSelected.size) openMenu(bt, archiveBulkTagItems()); return; }
@@ -13671,33 +13885,29 @@ ${list.length > shown.length ? `<button type="button" class="${NS}-btn ${NS}-btn
           if (fid) state.map[hit.root.id] = fid; else delete state.map[hit.root.id];
           saveSt(); redrawResults(qrId);
         };
-        const items = [
-          { icon: svg('folderPlus'), label: '새 폴더 만들어 이동', onClick: () => {
-              const raw = prompt('결과 폴더 이름', '새 폴더');
-              if (raw == null || !raw.trim()) return;
-              const folder = createResultFolder(cid, qrId, raw); if (!folder) return;
-              moveTo(folder.id);
-              toast(folder.name === raw.trim() ? `"${folder.name}"으로 이동했습니다.` : `같은 이름이 있어 "${folder.name}"으로 만들고 이동했습니다.`, 'success');
-            } },
-          ...(state.folders.length ? [{ sep: true }] : []),
-          ...state.folders.map(folder => ({
-            icon: svg('folder'), label: folder.name,
-            sub: state.map[hit.root.id] === folder.id ? '현재 폴더' : '',
-            onClick: () => moveTo(folder.id),
-          })),
-          { sep: true },
-          { icon: svg('close'), label: '폴더 밖으로', onClick: () => moveTo(null) },
-          { sep: true },
-          { icon: svg('branch'), label: '다른 양식으로 옮기기…', onClick: () => {
-              openMenu(resultMove, moveTargetItems(qrId, target => {
-                if (moveRootsToForm(cid, qrId, [hit.root.id], target.id)) {
-                  renderBody();
-                  toast(`${target.label} 양식으로 옮겼습니다.`, 'success');
-                }
-              }));
-            } },
-        ];
-        openMenu(resultMove, items);
+        // 보관함 폴더는 이름으로 묶인다 — 이 채팅의 모든 양식에서 쓴 이름을 고르기에 보이고, 이 양식에 없으면 만든다
+        const curName = state.folders.find(f => f.id === state.map[hit.root.id])?.name || null;
+        openFolderPicker(resultMove, {
+          names: chatFolderNames(cid), current: curName,
+          onPick: (name) => {
+            if (!name) { moveTo(null); return; }
+            const f = state.folders.find(x => x.name === name) || createResultFolder(cid, qrId, name);
+            if (!f) return;
+            moveTo(f.id);
+            toast(`"${f.name}" 폴더로 옮겼습니다.`, 'success');
+          },
+          extra: [
+            { sep: true },
+            { icon: svg('branch'), label: '다른 양식으로 옮기기…', onClick: () => {
+                openMenu(resultMove, moveTargetItems(qrId, target => {
+                  if (moveRootsToForm(cid, qrId, [hit.root.id], target.id)) {
+                    renderBody();
+                    toast(`${target.label} 양식으로 옮겼습니다.`, 'success');
+                  }
+                }));
+              } },
+          ],
+        });
         return;
       }
 
@@ -14416,7 +14626,7 @@ ${list.length > shown.length ? `<button type="button" class="${NS}-btn ${NS}-btn
         if (!r.ok) continue;
         const run = await r.json();
         if (run?.status !== 'done' || !String(run.content || '').trim()) continue;
-        waiting.push({ desc, content: run.content });
+        waiting.push({ desc: { ...desc, at: run.finishedAt || run.startedAt || desc.startedAt }, content: run.content });
       } catch (e) { console.warn('[소르베] 서버 생성 기록 읽기 실패:', desc.runId, e.message); }
     }
     // 앞 편이 붙어야 뒤 편이 부모를 찾는다 — 붙을 때마다 다시 돈다
