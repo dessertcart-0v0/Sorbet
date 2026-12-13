@@ -1,5 +1,5 @@
 /**
- * ✦ Marinara Engine Extension — 소르베 v1.3.2 ✦
+ * ✦ Marinara Engine Extension — 소르베 v1.3.3 ✦
  *
  * 구조
  * ─────────────────────────────────────────────
@@ -55,7 +55,7 @@
   /* ══════════════════════════════════════════════════════════
    * § 0  상수
    * ══════════════════════════════════════════════════════════ */
-  const VERSION = 'v1.3.2';               // 헤더 주석과 이 값을 함께 올릴 것
+  const VERSION = 'v1.3.3';               // 헤더 주석과 이 값을 함께 올릴 것
   const NS    = 'srb';
   const SK    = 'srb-v1';                 // localStorage: 소규모 설정 + IndexedDB 장애 시 기존 데이터 폴백
   const RECENT_RUNS_MAX = 60;
@@ -1559,23 +1559,102 @@ const DEFAULT_CSS = `/* 소르베 기본 디자인 (자유롭게 수정하세요
   })();
   function saveSyncBase() { try { localStorage.setItem(SYNC_BASE_KEY, JSON.stringify(_syncBase)); } catch {} }
   const idsOfList = (list) => (Array.isArray(list) ? list : []).filter(x => x?.id).map(x => x.id);
-  function setStateSyncBase(snap) {
-    const base = {};
-    for (const k of SHARED_LIST_KEYS) base[k] = idsOfList(snap?.[k]);
-    for (const k of SHARED_MAP_KEYS) base[k] = Object.keys(snap?.[k] || {});
+  // 내용 서명 — 마지막으로 맞춘 뒤 이 기기에서 고쳤는지 가리는 데만 쓴다(같으면 안 고친 것)
+  function itemSig(v) {
+    const s = JSON.stringify(v) ?? '';
+    let h = 2166136261;
+    for (let i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 16777619); }
+    return (h >>> 0).toString(36) + ':' + s.length;
+  }
+  /* settingsSig: 설정은 서버본을 그대로 쓰지 않고 이 기기 설정에 덧입히므로, 받은 뒤의 내 설정 서명을 따로 넘긴다 */
+  function setStateSyncBase(snap, { settingsSig } = {}) {
+    const base = { sig: {} };
+    for (const k of SHARED_LIST_KEYS) {
+      base[k] = idsOfList(snap?.[k]);
+      base.sig[k] = Object.fromEntries((Array.isArray(snap?.[k]) ? snap[k] : []).filter(x => x?.id).map(x => [x.id, itemSig(x)]));
+    }
+    for (const k of SHARED_MAP_KEYS) {
+      base[k] = Object.keys(snap?.[k] || {});
+      base.sig[k] = Object.fromEntries(Object.entries(snap?.[k] || {}).map(([id, v]) => [id, itemSig(v)]));
+    }
+    base.settingsSig = settingsSig ?? itemSig(sharedSettings(snap?.settings || {}));
     _syncBase.state = base;
     saveSyncBase();
+  }
+  /* 공용 상태 세 갈래 합치기 — 같은 항목이 양쪽에 있으면
+       · 이 기기에서 안 고쳤다(기준 서명 그대로) → 서버본
+       · 이 기기에서 고쳤다 → 이 기기 것
+     예전엔 받을 때 서버본으로 통째로 갈아끼우고, 올릴 때 이 기기 것으로 통째로 덮었다. 그래서 옛 사본을 든
+     다른 기기 · 뒤에 둔 탭이 아무거나 저장하면 그 옛 사본이 서버에 올라가, 방금 저장한 수정이 되돌아갔다.
+     한쪽에만 있는 항목은 여기서 남기고, 지운 것은 dropDeletedShared 가 뺀다 */
+  function pickSharedThreeWay(local, server) {
+    const bsig = _syncBase.state?.sig || null;
+    const out = {};
+    const changedHere = (k, id, v) => !bsig?.[k] || bsig[k][id] !== itemSig(v);   // 기준이 없으면 이 기기 것을 지킨다
+    for (const k of SHARED_LIST_KEYS) {
+      const L = Array.isArray(local?.[k]) ? local[k] : [];
+      if (!Array.isArray(server?.[k])) { out[k] = L; continue; }   // 예전 서버 상태에는 없는 칸 — 이 기기 것
+      const S = server[k];
+      const sById = new Map(S.filter(x => x?.id).map(x => [x.id, x]));
+      const lIds = new Set(L.filter(x => x?.id).map(x => x.id));
+      const list = L.map(x => (x?.id && sById.has(x.id) && !changedHere(k, x.id, x)) ? sById.get(x.id) : x);
+      // 서버에만 있는 것 — 서버 목록에서 바로 앞 항목 뒤에 끼운다(없으면 맨 뒤)
+      S.forEach((x, i) => {
+        if (!x?.id || lIds.has(x.id)) return;
+        const prev = i > 0 ? S[i - 1]?.id : null;
+        const at = prev ? list.findIndex(y => y?.id === prev) : -1;
+        if (at < 0) list.push(x); else list.splice(at + 1, 0, x);
+        lIds.add(x.id);
+      });
+      out[k] = list;
+    }
+    for (const k of SHARED_MAP_KEYS) {
+      const L = (local?.[k] && typeof local[k] === 'object') ? local[k] : {};
+      const S = (server?.[k] && typeof server[k] === 'object') ? server[k] : {};
+      const m = { ...S };
+      for (const [id, v] of Object.entries(L)) if (!(id in S) || changedHere(k, id, v)) m[id] = v;
+      out[k] = m;
+    }
+    return out;
   }
   function resultIdsOfChat(byQr) {
     const out = new Set();
     for (const list of Object.values(byQr || {})) collectTreeIds(list, out);
     return out;
   }
+  // 편 하나의 내용 서명(이어쓴 편은 빼고) — 이 기기에서 그 편을 고쳤는지 가린다
+  const nodeOwnSig = (n) => itemSig({ ...n, children: undefined });
+  function walkResultNodes(list, fn) {
+    for (const n of (Array.isArray(list) ? list : [])) { if (n?.id) fn(n); walkResultNodes(n?.children, fn); }
+  }
   function setResultSyncBase(chatId, byQr, { save = true } = {}) {
     _syncBase.results ??= {};
+    _syncBase.resultSigs ??= {};
     const ids = [...resultIdsOfChat(byQr)];
     if (ids.length) _syncBase.results[chatId] = ids; else delete _syncBase.results[chatId];
+    const sigs = {};
+    for (const list of Object.values(byQr || {})) walkResultNodes(list, n => { sigs[n.id] = nodeOwnSig(n); });
+    if (ids.length) _syncBase.resultSigs[chatId] = sigs; else delete _syncBase.resultSigs[chatId];
     if (save) saveSyncBase();
+  }
+  /* 합친 트리에서 이 기기가 안 고친 편은 서버본 내용으로 — 같은 편이면 이 기기 것이 이기는 규칙만으로는
+     옛 사본을 든 기기가 다른 기기에서 고친 제목 · 본문을 되돌린다. 이어쓴 편 목록은 합친 그대로 둔다 */
+  function preferServerWhereUntouched(chatId, list, localList, serverList) {
+    const base = _syncBase.resultSigs?.[chatId];
+    if (!base) return list;
+    const L = new Map(), S = new Map();
+    walkResultNodes(localList, n => L.set(n.id, n));
+    walkResultNodes(serverList, n => S.set(n.id, n));
+    const fix = (arr) => (Array.isArray(arr) ? arr : []).map(n => {
+      if (!n?.id) return n;
+      const kids = Array.isArray(n.children) ? fix(n.children) : n.children;
+      const sv = S.get(n.id), lv = L.get(n.id);
+      const take = sv && lv && base[n.id] && nodeOwnSig(lv) === base[n.id] && nodeOwnSig(sv) !== base[n.id];
+      const out = take ? { ...sv } : { ...n };
+      if (kids !== undefined) out.children = kids; else delete out.children;
+      return out;
+    });
+    return fix(list);
   }
   // 한꺼번에 많이 사라졌으면 지운 게 아니라 저장소가 비워진 것(서버 재설치 · 브라우저 데이터 삭제)일 수 있다 — 그때는 빼지 않고 예전처럼 합친다
   const looksWiped = (gone, total) => gone > 30 && gone > total * 0.5;
@@ -3877,7 +3956,7 @@ const DEFAULT_CSS = `/* 소르베 기본 디자인 (자유롭게 수정하세요
     if (!_chatListReq) {
       _chatListReq = GET('/chats').then(list => {
         if (!Array.isArray(list)) throw new Error('채팅 목록을 확인할 수 없습니다.');
-        _chatList = list.map(c => ({ id: c.id, name: c.name || '', mode: c.mode, updatedAt: c.updatedAt ?? null }));
+        _chatList = list.map(c => ({ id: c.id, name: chatLabel(c), mode: c.mode, updatedAt: c.updatedAt ?? null }));   // 브랜치 이름이 따로 있으면 붙인다
         try { localStorage.setItem(SK_CHATS, JSON.stringify(_chatList)); } catch {}
         return _chatList;
       }).finally(() => { _chatListReq = null; });
@@ -4053,6 +4132,11 @@ const DEFAULT_CSS = `/* 소르베 기본 디자인 (자유롭게 수정하세요
     return ids;
   }
 
+  // 마지막으로 서버와 맞춘 뒤 이 기기에서 이 채팅 결과를 고쳤나
+  function resultsEditedSinceSync(chatId) {
+    const sig = _srvSig.get(chatId);
+    return sig != null && JSON.stringify(resultSnapshotForChat(chatId)) !== sig;
+  }
   function resultSnapshotForChat(chatId, results = st.results) {
     const byQr = {};
     for (const [qrId, byChat] of Object.entries(results || {})) {
@@ -4169,22 +4253,21 @@ const DEFAULT_CSS = `/* 소르베 기본 디자인 (자유롭게 수정하세요
     st.settings.serverSyncEnabled = localToggle;
   }
 
+  /* 서버본을 이 기기 상태에 합친다. 이 기기에서 고친 항목 · 설정은 남는다(pickSharedThreeWay).
+     돌려주는 값: { ahead: 서버에 다시 올려야 하나, settingsSig: 기준으로 쓸 내 설정 서명 } */
   function replaceSharedStateFromServer(data) {
-    if (!data || typeof data !== 'object') return;
+    if (!data || typeof data !== 'object') return { ahead: false, settingsSig: undefined };
     const localToggle = serverSyncEnabled();
-    st.library = Array.isArray(data.library) ? data.library : [];
-    // 예전 서버 상태에는 지운 양식 칸이 없다 — 그때는 이 기기 것을 둔다
-    if (Array.isArray(data.deletedForms)) st.deletedForms = data.deletedForms;
-    st.folders = Array.isArray(data.folders) ? data.folders : [];
-    st.panelFolders = (data.panelFolders && typeof data.panelFolders === 'object') ? data.panelFolders : {};
-    st.attachedByChat = (data.attachedByChat && typeof data.attachedByChat === 'object') ? data.attachedByChat : {};
-    st.cssByChat = (data.cssByChat && typeof data.cssByChat === 'object') ? data.cssByChat : {};
-    st.skinPresets = (data.skinPresets && typeof data.skinPresets === 'object') ? data.skinPresets : {};
-    st.regexScripts = Array.isArray(data.regexScripts) ? data.regexScripts : [];
-    st.contHistory = Array.isArray(data.contHistory) ? data.contHistory.slice(0, 8) : [];
-    // 예전 서버 상태에는 이 칸이 없다 — 그때는 이 기기 것을 둔다
-    if (Array.isArray(data.recentRuns)) st.recentRuns = trimRecentRuns(mergeStoredList(st.recentRuns || [], data.recentRuns));
-    // 구버전에서 저장된 서버 상태에는 기본 양식이 없다. 통째로 교체한 뒤 다시 확보한다.
+    const localBefore = serverSharedStateSnapshot();
+    const settingsChangedHere = !_syncBase.state?.settingsSig || _syncBase.state.settingsSig !== itemSig(localBefore.settings);
+    const merged = dropDeletedShared(pickSharedThreeWay(localBefore, data), localBefore, data,
+      { trustServer: isoMs(data.notifsResetAt) > isoMs(st.notifsResetAt) });
+    for (const k of [...SHARED_LIST_KEYS, ...SHARED_MAP_KEYS]) st[k] = merged[k];
+    st.contHistory = (st.contHistory || []).slice(0, 8);
+    st.recentRuns = trimRecentRuns(st.recentRuns || []);
+    // 다른 기기가 아직 지우기 전 목록을 들고 있어도 지운 양식이 되살아나지 않게
+    { const gone = new Set((st.deletedForms || []).map(q => q?.id)); st.library = st.library.filter(q => !gone.has(q?.id)); }
+    // 구버전에서 저장된 서버 상태에는 기본 양식이 없다. 합친 뒤 다시 확보한다.
     ensureSeedForms();
     st.goneChats = mergeGoneChats(st.goneChats, data.goneChats);
     // 지웠다는 기록이 이 기기에만 있으면(다른 기기가 모르고 덮어썼다) 다시 올린다
@@ -4192,9 +4275,18 @@ const DEFAULT_CSS = `/* 소르베 기본 디자인 (자유롭게 수정하세요
     const recordsAhead = isoMs(st.notifsResetAt) > isoMs(data.notifsResetAt)
       || Object.entries(st.goneChats).some(([chatId, at]) => theirGone[chatId] !== at);
     const notifsAhead = applyServerNotifs(data);
-    applyServerSettings(data.settings);
+    // 설정도 이 기기에서 바꾼 게 있으면 그대로 두고 다시 올린다
+    if (!settingsChangedHere) applyServerSettings(data.settings);
     st.settings.serverSyncEnabled = localToggle;
-    return notifsAhead || recordsAhead;
+    const now = serverSharedStateSnapshot();
+    const listsAhead = [...SHARED_LIST_KEYS, ...SHARED_MAP_KEYS].some(k =>
+      (k in data || (Array.isArray(now[k]) ? now[k].length : Object.keys(now[k] || {}).length))
+      && JSON.stringify(now[k]) !== JSON.stringify(data[k] ?? (Array.isArray(now[k]) ? [] : {})));
+    return {
+      ahead: notifsAhead || recordsAhead || listsAhead || settingsChangedHere,
+      // 내 설정을 지켰으면 기준은 그대로 둔다 — 다음 올리기에서도 '이 기기에서 고침'으로 보인다
+      settingsSig: settingsChangedHere ? _syncBase.state?.settingsSig : itemSig(now.settings),
+    };
   }
 
   function serverSyncStatusText() {
@@ -4224,15 +4316,44 @@ const DEFAULT_CSS = `/* 소르베 기본 디자인 (자유롭게 수정하세요
     return health;
   }
 
+  /* 마지막으로 맞춘 뒤 서버의 공용 상태가 바뀌었으면(다른 기기 · 탭이 올렸다) 받아서 합친다.
+     그냥 덮으면 이 기기의 옛 사본이 그쪽에서 방금 저장한 수정을 되돌린다 */
+  async function mergeServerStateBeforePut() {
+    let stamp = null;
+    if (!_syncMetaMissing) {
+      try { stamp = (await GET('/sorbet/sync-meta'))?.state || null; }
+      catch (e) { if (!/→ 404/.test(String(e?.message))) throw e; _syncMetaMissing = true; }
+    }
+    if (stamp && (!stamp.exists || stamp.updatedAt === _serverStateUpdatedAt)) return false;
+    const saved = await GET('/sorbet/state');
+    if (!saved?.exists || !saved.data || saved.updatedAt === _serverStateUpdatedAt) return false;
+    _serverSyncApplying = true;
+    try { replaceSharedStateFromServer(saved.data); }
+    finally { _serverSyncApplying = false; }
+    _serverStateUpdatedAt = saved.updatedAt;
+    if (panelOpen) renderBody();
+    return true;
+  }
+  let _statePutRunning = false;
   async function putServerStateNow() {
     if (!serverSyncEnabled() || !_serverSyncReady || _serverSyncApplying) return false;
     clearTimeout(_serverSyncStateTimer); _serverSyncStateTimer = null;
+    if (_statePutRunning) { scheduleServerStateSync(); return false; }
+    _statePutRunning = true;
+    try {
+      await mergeServerStateBeforePut();
+      return await putServerStateSnapshot();
+    } finally { _statePutRunning = false; }
+  }
+  async function putServerStateSnapshot() {
     const snap = serverSharedStateSnapshot();
     const saved = await PUT('/sorbet/state', { data: snap });
     setStateSyncBase(snap);
     _serverStateUpdatedAt = saved?.updatedAt || _serverStateUpdatedAt;
     _serverSyncLastAt = Date.now();
     _serverSyncLastError = '';
+    // 올리는 동안 또 고쳤으면 그것도 보낸다
+    if (itemSig(serverSharedStateSnapshot()) !== itemSig(snap)) scheduleServerStateSync();
     return true;
   }
 
@@ -4240,6 +4361,8 @@ const DEFAULT_CSS = `/* 소르베 기본 디자인 (자유롭게 수정하세요
     if (!serverSyncEnabled() || !_serverSyncReady || _serverSyncApplying) return;
     clearTimeout(_serverSyncStateTimer);
     _serverSyncStateTimer = setTimeout(() => {
+      _serverSyncStateTimer = null;
+      if (_serverSyncBusy) { scheduleServerStateSync(); return; }   // 받아 오는 중 — 끝난 뒤에 합쳐서 올린다
       putServerStateNow().catch((e) => {
         _serverSyncLastError = e?.message || String(e);
         console.warn('[소르베] 서버 공용 상태 저장 실패 — IndexedDB에는 보존됨:', e);
@@ -4262,7 +4385,8 @@ const DEFAULT_CSS = `/* 소르베 기본 디자인 (자유롭게 수정하세요
     const wrap = (byQr) => Object.fromEntries(Object.entries(byQr).map(([q, l]) => [q, { [chatId]: l }]));
     const merged = {};
     for (const qrId of new Set([...Object.keys(server), ...Object.keys(local)])) {
-      const list = dedupeTreeIds(mergeResultTree(server[qrId], local[qrId]), treeParents(local[qrId])).list;
+      const list = preferServerWhereUntouched(chatId,
+        dedupeTreeIds(mergeResultTree(server[qrId], local[qrId]), treeParents(local[qrId])).list, local[qrId], server[qrId]);
       // 순서는 이 기기 것 그대로, 저쪽에서만 새로 생긴 결과는 만든 때 자리에(목록은 새것이 앞)
       const mine = new Set((local[qrId] || []).map(x => x?.id));
       const byId = new Map(list.map(x => [x?.id, x]));
@@ -4470,7 +4594,7 @@ const DEFAULT_CSS = `/* 소르베 기본 디자인 (자유롭게 수정하세요
     /* 생성이 돌고 있으면 당기지 않는다. 결과는 생성이 끝난 뒤 트리에 push 되는데,
        그 직전에 서버본을 받아 replaceResultChat 으로 갈아끼우면 방금 만든
        갈래가 통째로 사라진다. 다음 폴링에서 다시 시도한다. */
-    if (generatingKeys.size) return;
+    if (generatingKeys.size || _statePutRunning) return;   // 올리는 중이면 다음 차례에
     _serverSyncBusy = true;
     try {
       // 로컬 예약 저장을 먼저 끝내야 폴링이 직전 로컬 수정을 되돌리지 않는다.
@@ -4482,8 +4606,10 @@ const DEFAULT_CSS = `/* 소르베 기본 디자인 (자유롭게 수정하세요
       try {
         const prevAll = st.notifsResetAt, prevGone = { ...(st.goneChats || {}) };
         if (serverState?.exists && serverState.updatedAt && serverState.updatedAt !== _serverStateUpdatedAt) {
-          notifsAhead = replaceSharedStateFromServer(serverState.data);
-          setStateSyncBase(serverSharedStateSnapshot());
+          const r = replaceSharedStateFromServer(serverState.data);
+          notifsAhead = r.ahead;
+          // 기준 = 서버본. 이 기기에서 고쳐 지킨 항목은 기준과 달라서 다음 올리기에 실린다
+          setStateSyncBase(serverState.data, { settingsSig: r.settingsSig });
           _serverStateUpdatedAt = serverState.updatedAt;
           changed = true;
         }
@@ -4525,7 +4651,8 @@ const DEFAULT_CSS = `/* 소르베 기본 디자인 (자유롭게 수정하세요
           if (!row?.chatId || _serverResultUpdatedAt.get(row.chatId) === row.updatedAt) continue;
           if (_unsentChats.has(row.chatId)) continue;
           const saved = await GET(`/sorbet/results/${encodeURIComponent(row.chatId)}`);
-          if (!saved?.exists || _unsentChats.has(row.chatId)) continue;
+          /* 받는 사이 이 채팅을 고쳤으면 갈아끼우지 않는다 — 고친 것이 사라진다. 올릴 때 합친다(mergeServerBeforePut) */
+          if (!saved?.exists || _unsentChats.has(row.chatId) || resultsEditedSinceSync(row.chatId)) continue;
           replaceResultChat(row.chatId, saved.data || {});
           setResultSyncBase(row.chatId, saved.data || {});
           if (_idbOK) await idbPut(row.chatId, saved.data || {});
@@ -4922,12 +5049,21 @@ const DEFAULT_CSS = `/* 소르베 기본 디자인 (자유롭게 수정하세요
   /* ══════════════════════════════════════════════════════════
    * § 7  채팅 컨텍스트 + 추가된 QR 목록
    * ══════════════════════════════════════════════════════════ */
+  /* 채팅 이름 + 브랜치 이름. 마리나라는 브랜치를 같은 제목(name)으로 만들고, 브랜치마다 붙인 이름은
+     metadata.branchName 에 둔다. 브랜치 이름이 따로 있고 제목과 다르면 '제목 · 브랜치'로, 같거나 없으면 제목만 */
+  function chatLabel(chat, fallback = '') {
+    const name = String(chat?.name || '').trim() || fallback;
+    let meta = chat?.metadata;
+    if (typeof meta === 'string') { try { meta = JSON.parse(meta); } catch { meta = null; } }
+    const branch = typeof meta?.branchName === 'string' ? meta.branchName.trim() : '';
+    return branch && branch !== name && branch !== 'New Branch' ? `${name} · ${branch}` : name;
+  }
   async function loadChatContext(chatId) {
     /* 페르소나 목록 · 메시지 수는 채팅 정보와 상관없으니 먼저 같이 보내 두고, 캐릭터 카드는 채팅을 받은 뒤 한꺼번에 묻는다 */
     const personaReq = GET('/characters/personas/list').catch(() => null);
     const cntReq = GET(`/chats/${chatId}/message-count`).catch(e => { console.warn('[소르베] 메시지 수 조회 실패:', e.message); return null; });
     const chat = await GET(`/chats/${chatId}`);
-    let chatName = chat.name || chatId.slice(0,8);
+    let chatName = chatLabel(chat, chatId.slice(0,8));
     let charName = 'Character', userName = 'User';
     const mode = chat.mode || '';
 
@@ -5340,6 +5476,65 @@ const DEFAULT_CSS = `/* 소르베 기본 디자인 (자유롭게 수정하세요
     }
     return Math.ceil(h / 100);
   }
+  /* 최근 생성에 보낸 요청 — '보낸 내용 보기'가 같은 요청을 엔진에 '프롬프트만 돌려줘'(returnPrompt)로 다시 보내
+     모델이 실제로 받는 모양을 보여 준다. 이 탭 메모리에만 둔다(새로고침하면 비워진다) */
+  const _sentBodies = [];
+  function rememberSentBody(body, opts = {}) {
+    try {
+      const q = findLib(opts.pending?.qrId);
+      _sentBodies.unshift({
+        body: JSON.parse(JSON.stringify({ ...body, runId: undefined })),
+        at: new Date().toISOString(),
+        label: q?.label || '양식',
+        kind: opts.continueFrom ? '이어쓰기' : '새로',
+        chatName: opts.pending?.chatName || '',
+      });
+      _sentBodies.length = Math.min(_sentBodies.length, 5);
+    } catch {}
+  }
+  async function openSentViewer() {
+    const ov = mkOverlay();
+    const list = _sentBodies.map((r, i) => `<button type="button" class="${NS}-btn ${NS}-btn-ghost ${NS}-btn-sm ${NS}-sv-pick" data-i="${i}">${
+      esc(r.label)} · ${esc(r.kind)} · ${esc(fmtDate(r.at))}</button>`).join('');
+    ov.innerHTML = `<div class="${NS}-modal ${NS}-sv" style="max-width:860px;width:min(860px,94vw)">
+  <div class="${NS}-modal-title">보낸 내용</div>
+  ${_sentBodies.length ? `<div class="${NS}-sv-picks">${list}</div><div class="${NS}-sv-body"></div>`
+    : `<div class="${NS}-empty">이 탭에서 아직 생성하지 않았어요. 생성한 뒤에 다시 열어 주세요.</div>`}
+  <div class="${NS}-mact"><button class="${NS}-btn ${NS}-btn-ghost" id="${NS}-sv-close">닫기</button></div>
+</div>`;
+    document.body.appendChild(ov);
+    ov.addEventListener('click', e => { if (e.target === ov) ov.remove(); });
+    ov.querySelector(`#${NS}-sv-close`).addEventListener('click', () => ov.remove());
+    const out = ov.querySelector(`.${NS}-sv-body`);
+    const show = async (i) => {
+      const r = _sentBodies[i]; if (!r || !out) return;
+      ov.querySelectorAll(`.${NS}-sv-pick`).forEach(b => b.classList.toggle(`${NS}-btn-primary`, +b.dataset.i === i));
+      out.innerHTML = `<div class="${NS}-hint">조립하는 중…</div>`;
+      try {
+        const built = await POST('/generate/dryRun', { ...r.body, returnPrompt: true, streaming: false });
+        const msgs = Array.isArray(built?.prompt?.messages) ? built.prompt.messages : [];
+        const fit = built?.prompt?.contextFit || null;
+        const conv = msgs.filter(m => m.role === 'user' || m.role === 'assistant').length;
+        const text = m => typeof m?.content === 'string' ? m.content : JSON.stringify(m?.content ?? '');
+        const head = [
+          `메시지 ${msgs.length}개 · 그중 대화(user · assistant) ${conv}개`,
+          fit ? (fit.trimmed ? `맥락 창에 맞추느라 오래된 대화 ${fit.droppedHistory}개를 뺐어요` : '잘린 대화 없음') : '',
+          fit?.tokensAfter ? `약 ${Number(fit.tokensAfter).toLocaleString()}토큰` : '',
+        ].filter(Boolean).join(' · ');
+        out.innerHTML = `<div class="${NS}-sv-sum">${esc(head)}</div>
+<div class="${NS}-hint">지금 채팅 상태로 다시 조립한 모양이에요. 위에서 아래 순서 그대로 모델에 가요.</div>
+${msgs.map((m, k) => {
+  const t = text(m), first = t.trim().split('\n')[0].slice(0, 120);
+  const parts = Array.isArray(m.parts) && m.parts.length ? ` · ${m.parts.map(p => p?.label || p?.kind || p).filter(Boolean).join(', ')}` : '';
+  return `<details class="${NS}-sv-msg"><summary><b>${k + 1}. ${esc(m.role)}</b>${esc(parts)} · ${t.length.toLocaleString()}자 — <span>${esc(first)}</span></summary><pre>${esc(t)}</pre></details>`;
+}).join('')}`;
+      } catch (e) {
+        out.innerHTML = `<div class="${NS}-empty">조립하지 못했어요: ${esc(e?.message || String(e))}</div>`;
+      }
+    };
+    ov.querySelectorAll(`.${NS}-sv-pick`).forEach(b => b.addEventListener('click', () => show(+b.dataset.i)));
+    if (_sentBodies.length) show(0);
+  }
   const _ctxFitWarned = new Set();
   async function contextFitCheck(body, chatId) {
     try {
@@ -5750,6 +5945,7 @@ const DEFAULT_CSS = `/* 소르베 기본 디자인 (자유롭게 수정하세요
     const imgs = Array.isArray(opts.images) ? opts.images.filter(Boolean) : [];
     // 알림만 띄우는 점검이라 기다리지 않는다 — 기다리면 생성 시작이 그만큼(길면 몇 초) 늦어진다
     if (!noChatBg && body.promptParts?.includeHistory) Promise.resolve(contextFitCheck(body, chatId)).catch(() => {});
+    rememberSentBody(body, opts);
     if (imgs.length) {
       if (await serverRunsReady() && await serverRunsHasImages()) {
         const connectionId = useConn || (chatCache?.chatId === chatId ? chatCache?.connectionId : null) || null;
@@ -7322,6 +7518,13 @@ const DEFAULT_CSS = `/* 소르베 기본 디자인 (자유롭게 수정하세요
 .${NS}-st-file > .${NS}-st-clrw { flex:1 1 0; }
 .${NS}-st-clrw > input { padding-right:28px !important; }
 .${NS}-st-sugg { min-width:0; }
+.${NS}-sv-picks { display:flex; flex-wrap:wrap; gap:6px; margin-bottom:10px; }
+.${NS}-sv-body { max-height:62vh; overflow:auto; }
+.${NS}-sv-sum { font-weight:600; margin-bottom:4px; }
+.${NS}-sv-msg { border-top:1px solid var(--border,#e5e7eb); padding:6px 0; }
+.${NS}-sv-msg > summary { cursor:pointer; font-size:var(--${NS}-fs-sm); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+.${NS}-sv-msg > summary span { color:var(--muted-foreground,#64748b); }
+.${NS}-sv-msg > pre { white-space:pre-wrap; word-break:break-word; font-size:var(--${NS}-fs-sm); max-height:40vh; overflow:auto; margin:6px 0 0; padding:8px; border-radius:6px; background:color-mix(in srgb, var(--foreground,#000) 5%, transparent); }
 .${NS}-st-sugg .${NS}-menu-item { min-height:0 !important; padding:6px 10px; }
 .${NS}-st-sugg .${NS}-menu-item > span { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; min-width:0; }
 .${NS}-st-sugg .${NS}-sugg-on { background:color-mix(in srgb, var(--primary,#7c3aed) 18%, transparent); }
@@ -11600,7 +11803,7 @@ ${reqHtml}
     if (archiveLiveLoading || (archiveLive && !force)) return;
     archiveLiveLoading = true;
     fetchChatList()
-      .then(list => { if (Array.isArray(list) && list.length) archiveLive = new Map(list.map(c => [c.id, c.name || ''])); })
+      .then(list => { if (Array.isArray(list) && list.length) archiveLive = new Map(list.map(c => [c.id, chatLabel(c)])); })
       .catch(() => {})
       .finally(() => { archiveLiveLoading = false; if (panelOpen && ['library', 'fresh'].includes(uiPage()) && archiveLive) renderBody(); });
   }
@@ -11616,7 +11819,7 @@ ${reqHtml}
     GET(`/chats/${encodeURIComponent(chatId)}`)
       .then(c => {
         _chatProbe.set(chatId, 'ok');
-        if (c && typeof c === 'object' && c.name) _chatNames.set(chatId, c.name);
+        if (c && typeof c === 'object' && c.name) _chatNames.set(chatId, chatLabel(c));
       })
       .catch(e => { if (/→ 404\b/.test(String(e?.message))) _chatProbe.set(chatId, 'missing'); else _chatProbe.set(chatId, 'ok'); })   // 404 가 아니면(네트워크 등) 있는 것으로 — 다시 묻다 무한히 그리지 않게
       .finally(() => { if (panelOpen && _chatProbe.get(chatId) !== 'asking') renderBody(); });
@@ -19720,6 +19923,10 @@ ${list.length > shown.length ? `<button type="button" class="${NS}-btn ${NS}-btn
         <button type="button" class="${NS}-btn ${NS}-btn-sm ${NS}-btn-ghost" id="${NS}-s-archive-sync">지금 수집</button>
         <button type="button" class="${NS}-btn ${NS}-btn-sm ${NS}-btn-ghost" id="${NS}-s-archive-clear">비우기</button>
       </div>
+      <div class="${NS}-archive-row">
+        <span class="${NS}-archive-stat">최근 생성에 모델이 받은 프롬프트</span>
+        <button type="button" class="${NS}-btn ${NS}-btn-sm ${NS}-btn-ghost" id="${NS}-s-sentview">보낸 내용</button>
+      </div>
     </div>
 
   </div>
@@ -19951,6 +20158,7 @@ ${list.length > shown.length ? `<button type="button" class="${NS}-btn ${NS}-btn
       } catch {}
     })();
 
+    ov.querySelector(`#${NS}-s-sentview`)?.addEventListener('click', () => openSentViewer());
     /* 아카이브 관리 — 지금 보고 있는 채팅 기준. 저장소를 읽어야 하므로 비동기로 채운다. */
     (() => {
       const statEl = ov.querySelector(`#${NS}-s-archive-stat`);
